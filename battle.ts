@@ -18,11 +18,16 @@ export type Fighter = {
 export type Battle = {
   edition: "2014" | "2024";
   mode: "manual" | "npc";
+  board?: boolean;
+  paused?: boolean;
   round: number;
   current: string;
   fighters: Fighter[];
   reason: string;
   log: string[];
+  // Only explicitly public narration can be shown when the roster is redacted.
+  narration?: number[];
+  publicFrom?: number;
 };
 
 // A downed PC still gets a turn for death saves. Keep even eliminated participants
@@ -103,7 +108,7 @@ export function advance(b: Battle): void {
 export function chooseTarget(
   b: Battle,
   actor: Fighter,
-  pick: (length: number) => number,
+  pick: (length: number, distance: number) => number,
 ): Fighter | undefined {
   if (b.reason || actor.dead || actor.hp <= 0 || actor.disabled || surprisedTurn(b, actor))
     return undefined;
@@ -119,5 +124,5 @@ export function chooseTarget(
     }
     if (distance === closest) candidates.push(f);
   }
-  return candidates.length > 1 ? candidates[pick(candidates.length)] : candidates[0];
+  return candidates.length > 1 ? candidates[pick(candidates.length, closest)] : candidates[0];
 }

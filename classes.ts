@@ -23,6 +23,7 @@ const careers: Record<string, { name: string; die: number; saves: Ability[] }> =
   sorcerer: { name: "术士", die: 6, saves: ["con", "cha"] },
   warlock: { name: "邪术师", die: 8, saves: ["wis", "cha"] },
   wizard: { name: "法师", die: 6, saves: ["int", "wis"] },
+  artificer: { name: "奇械师", die: 8, saves: ["con", "int"] },
 };
 
 function career(v: Values) {
@@ -103,6 +104,21 @@ const xpByLevel = [
 // Each entry marks a newly available feature, not an automatic activation of its effects.
 type Track = Record<number, string>;
 const revised: Record<string, Track> = {
+  artificer: {
+    1: "施法、工艺魔法（另获修复术）",
+    2: "仿制魔法物品（手动登记方案与物品）",
+    3: "子职",
+    5: "子职",
+    6: "魔法物品工艺师",
+    7: "灵光一闪",
+    9: "子职",
+    10: "魔法物品熟稔",
+    11: "储法物品（手动登记法术与次数）",
+    14: "进阶奇械术",
+    15: "子职",
+    18: "魔法物品大师",
+    20: "奇械之魂",
+  },
   barbarian: {
     1: "狂暴、无甲防御、武器精通",
     2: "危险感知、鲁莽攻击",
@@ -280,6 +296,21 @@ const revised: Record<string, Track> = {
 };
 
 const classic: Record<string, Track> = {
+  artificer: {
+    1: "魔法工艺、施法",
+    2: "物品注法（手动登记注法与物品）",
+    3: "子职、称手工具",
+    5: "子职",
+    6: "工具专精",
+    7: "灵光一闪",
+    9: "子职",
+    10: "魔法物品熟稔",
+    11: "储法物品（手动登记法术与次数）",
+    14: "魔法物品专家",
+    15: "子职",
+    18: "魔法物品大师",
+    20: "奇械之魂",
+  },
   barbarian: {
     1: "狂暴、无甲防御",
     2: "鲁莽攻击、危险感知",
@@ -451,6 +482,7 @@ const classic: Record<string, Track> = {
 function skillChoices(id: string, edition: Edition) {
   const modern = edition === "2024";
   const choices: Record<string, string> = {
+    artificer: "选 2：奥秘、历史、调查、医药、自然、察觉、巧手",
     barbarian: "选 2：驯兽、运动、威吓、自然、察觉、生存",
     bard: "任选 3 项技能",
     cleric: "选 2：历史、洞悉、医药、游说、宗教",
@@ -475,6 +507,10 @@ function classTraining(v: Values, edition: Edition) {
   const swords = "简易武器、手弩、长剑、刺剑、短剑";
   const arcane = modern ? "简易武器；无护甲训练" : "匕首、飞镖、投石索、长棍、轻弩；无护甲训练";
   const training: Record<string, string> = {
+    artificer:
+      "简易武器" +
+      (modern ? "" : "（枪械熟练可选）") +
+      "；轻甲、中甲、盾；盗贼工具、修补工具、任选 1 种工匠工具",
     barbarian: common,
     bard: `${modern ? "简易武器" : swords}；轻甲；任选 3 种乐器`,
     cleric: "简易武器；轻甲、中甲、盾" + (modern ? "（守护者另加军用武器、重甲）" : ""),
@@ -541,6 +577,14 @@ function resources(v: Values, edition: Edition, id = String(v.classId)) {
   }
   const available = (a: Ability) => Math.max(1, mod(v, a));
   switch (id) {
+    case "artificer":
+      if (modern) add(1, "工艺魔法", available("int"));
+      if (modern && level >= 6) {
+        add(2, "汲取魔法物品（额外法术位手记）", 1);
+        add(3, "转变魔法物品", 1);
+      }
+      if (level >= 7) add(4, "灵光一闪", available("int"), modern && level >= 14 ? "one" : "long");
+      break;
     case "barbarian":
       if (!modern && level === 20) break;
       add(1, "狂暴", 2 + [3, 6, 12, 17].filter((n) => level >= n).length, modern ? "one" : "long");

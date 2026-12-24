@@ -1,0 +1,465 @@
+/* Layout is independent of colour preferences and scoped to the editor, never
+   the standalone reader. The five page controls and A4 capture stay native. */
+@media screen {
+  :root .expedition-desk .app-header {
+    padding: 7px 12px 9px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .desk-title,
+  .desk-title > div,
+  .desk-layout,
+  .desk-chapters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .desk-title {
+    color: var(--dg-gold);
+    font-size: 14px;
+    flex: 1 1 auto;
+  }
+  .desk-title > div {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 1px;
+    white-space: nowrap;
+  }
+  .desk-title strong {
+    letter-spacing: 0.12em;
+  }
+  .desk-title span {
+    font-size: 11px;
+    color: var(--ui-muted);
+  }
+  .desk-title .desk-save {
+    border-left: 1px solid var(--ui-buttonLine);
+    padding-left: 10px;
+    margin-left: 5px;
+  }
+  .desk-title .desk-save[data-error="true"] {
+    color: #ffb6ac;
+  }
+  :root .expedition-desk .app-header .header-tools {
+    max-width: 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 6px;
+  }
+  .expedition-desk .desk-layout {
+    gap: 0;
+    margin-right: 6px;
+  }
+  .expedition-desk .desk-layout button {
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+  .expedition-desk .desk-layout button + button {
+    margin-left: -1px;
+  }
+  :root .expedition-desk .desk-label {
+    display: inline;
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--ui-muted);
+    letter-spacing: 0.1em;
+  }
+  :root .expedition-desk .pane-toolbar {
+    padding-inline: 12px;
+  }
+  :root
+    .expedition-desk
+    .pane-toolbar
+    :is(.toolbar-actions, .character-tabs)
+    button {
+    height: auto;
+    min-height: 30px;
+    padding-block: 4px;
+  }
+  :root .expedition-desk .pane-toolbar .toolbar-actions {
+    flex-wrap: wrap;
+    height: auto;
+    max-width: 100%;
+    overflow: visible;
+  }
+  :root .expedition-desk .pane-toolbar > div:first-child {
+    height: auto;
+  }
+  @media (min-width: 981px) {
+    .expedition-desk .header-tools .workspace-reset {
+      display: none;
+    }
+    .expedition-desk .workspace:not([data-hidden-side]):not(.wiki-hidden) {
+      grid-template-columns: minmax(0, var(--sheet-share, 62%)) 8px minmax(
+          0,
+          1fr
+        );
+    }
+  }
+  @media (max-width: 980px) {
+    /* Keep the return tab accessible immediately after a mobile paste. */
+    body:has(.expedition-desk) .suite-toast.selection-cue:popover-open {
+      inset: auto 0 max(12px, env(safe-area-inset-bottom));
+    }
+    .expedition-desk .desk-layout {
+      display: none;
+    }
+    .expedition-desk .workspace:not([data-hidden-side]) .workspace-splitter {
+      display: none;
+    }
+  }
+  @media (max-width: 720px) {
+    :root .expedition-desk .app-header {
+      padding-inline: 6px;
+    }
+    :root .expedition-desk .app-header .header-tools {
+      gap: 3px;
+    }
+    :root .expedition-desk .app-header .header-tools button {
+      padding-inline: 6px;
+    }
+    .desk-title {
+      font-size: 12px;
+      gap: 4px;
+    }
+    .desk-title svg {
+      width: 22px;
+    }
+    .desk-title span {
+      font-size: 10px;
+    }
+    .desk-save:not([data-error="true"]) {
+      display: none;
+    }
+  }
+  @container sheetpane (max-width:599px) {
+    :root .expedition-desk .pane-toolbar {
+      padding: 4px 6px;
+    }
+    :root .expedition-desk .pane-toolbar .toolbar-actions {
+      justify-content: space-between;
+    }
+    :root .expedition-desk .pane-toolbar .toolbar-actions button {
+      padding-inline: 4px;
+    }
+  }
+
+  /* Responsive sheet sections: bring ability controls above the fold, instead
+     of allowing an empty customizable resource board to dominate a new card. */
+  .expedition-desk .screen-layout .desk-section {
+    font: 700 13px/1.5 var(--dg-font);
+    letter-spacing: 0.12em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 2px;
+    color: var(--paper-ink);
+  }
+  .desk-section::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    transform: rotate(45deg);
+    margin-left: 4px;
+    background: var(--dg-edge);
+  }
+  .desk-section::after {
+    content: "";
+    flex: 1;
+    border-bottom: 3px double var(--paper-frame);
+    opacity: 0.5;
+  }
+  .expedition-desk .screen-layout .desk-checklist {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 9px;
+    border: 1px solid var(--paper-frame);
+    background: var(--paper-surface);
+    margin: 4px 0;
+    color: var(--paper-ink);
+    font-size: 13px;
+  }
+  .desk-checklist > div:first-child {
+    grid-column: 1/-1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  :root .expedition-desk .desk-checklist button {
+    font-size: 13px;
+    min-height: 42px;
+    padding: 4px;
+    min-width: 0;
+    width: 100%;
+    color: var(--paper-ink);
+    background: var(--paper-paper);
+    border: 1px solid var(--paper-frame);
+    border-radius: 2px;
+    box-shadow: 0 2px var(--dg-shadow);
+    text-align: left;
+  }
+  .desk-checklist button span {
+    display: inline-block;
+    width: 18px;
+    margin-right: 3px;
+    text-align: center;
+    color: var(--paper-badge);
+    font-weight: bold;
+  }
+  .desk-checklist button small {
+    display: block;
+    font-size: 12px;
+    line-height: 18px;
+    padding-left: 21px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root .expedition-desk .desk-checklist button[data-filled="true"] {
+    box-shadow: inset 3px 0 var(--paper-badge);
+  }
+  :root .expedition-desk .desk-checklist button:hover {
+    outline: 2px solid var(--dg-edge);
+    outline-offset: -2px;
+  }
+  :root
+    .expedition-desk
+    .screen-layout
+    .overview-ratings
+    .total-level
+    .cell-heading {
+    width: 30px;
+  }
+  :root
+    .expedition-desk
+    .screen-layout
+    .screen-actions
+    > :is(.class-features, .overview-spells, .heritage-features) {
+    flex: none;
+    min-height: 65px;
+  }
+  :root
+    .expedition-desk
+    .screen-layout
+    .screen-actions
+    > :is(.class-features, .overview-spells, .heritage-features)
+    .cell-drop-surface {
+    min-height: 60px;
+  }
+  :root .expedition-desk .screen-layout .ability-builder-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 0;
+    height: auto;
+  }
+  :root .expedition-desk .screen-layout .ability-builder-bar :is(button, span) {
+    font-size: 12px;
+    line-height: 1.5;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid var(--paper-frame);
+    background: var(--paper-surface);
+    color: var(--paper-ink);
+    border-radius: 2px;
+  }
+  :root
+    .expedition-desk
+    .screen-layout
+    .ability-builder-bar
+    :is(button:hover, button[aria-pressed="true"], .is-over) {
+    background: var(--paper-heading);
+    color: var(--paper-headingInk);
+  }
+  @container screen (max-width:759px) {
+    .expedition-desk .screen-layout .desk-actions {
+      order: 1;
+    }
+    .expedition-desk .screen-layout .screen-vitals {
+      order: 2;
+    }
+    .expedition-desk .screen-layout .desk-stats {
+      order: 3;
+    }
+    .expedition-desk .screen-layout .ability-builder-bar {
+      order: 3;
+    }
+    .expedition-desk .screen-layout .desk-checklist {
+      order: 4;
+      width: 100%;
+    }
+    .expedition-desk .screen-layout .quickbar-cell {
+      order: 8;
+    }
+  }
+  :root .expedition-desk .paper .drop-zone.drop-ready {
+    outline: 2px dashed #93601b;
+    outline-offset: -3px;
+  }
+  :root .expedition-desk .paper .drop-zone.drop-over {
+    outline: 3px solid #167457;
+    outline-offset: -3px;
+    box-shadow: inset 0 0 0 5px #38cf9461;
+  }
+
+  /* The shelf is a vertically resizable index and reader, not two additional
+     columns competing for screen space with the character. */
+  :root .expedition-desk .wiki-pane .wiki-header {
+    padding: 6px 12px;
+    height: auto;
+    min-height: 41px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .desk-shelf-title {
+    font-size: 14px;
+    letter-spacing: 0.06em;
+    color: var(--ui-accent);
+  }
+  .desk-index {
+    padding: 0 10px;
+    flex: none;
+  }
+  .desk-chapters {
+    gap: 4px;
+    margin: 4px 0;
+  }
+  .desk-chapters button {
+    flex: 1;
+    font-size: 12px;
+    padding: 4px;
+    min-height: 30px;
+    border: 1px solid var(--ui-buttonLine);
+    background: var(--ui-button);
+    color: var(--ui-buttonInk);
+  }
+  :root .expedition-desk .desk-chapters button[aria-pressed="true"] {
+    background: var(--ui-selected);
+    color: var(--ui-selectedInk) !important;
+    font-weight: 700;
+    box-shadow: inset 0 -2px var(--dg-edge);
+  }
+  .desk-chapters select {
+    padding: 4px;
+    min-height: 30px;
+    font-size: 12px;
+    max-width: 35%;
+  }
+  :root .expedition-desk .wiki-pane .category-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0 0 4px;
+    gap: 3px;
+    background: transparent;
+    border: 0;
+  }
+  :root .expedition-desk .wiki-pane .category-tabs button {
+    flex: 1 0 auto;
+    padding: 4px 6px;
+    min-height: 28px;
+    border: 0;
+  }
+  :root .expedition-desk .wiki-pane .category-tabs button.active {
+    background: var(--wiki-selected);
+    color: var(--wiki-selectedInk);
+    font-weight: 700;
+  }
+  :root .expedition-desk .wiki-pane .wiki-filters {
+    padding: 4px 10px;
+    gap: 4px;
+  }
+  .expedition-desk .desk-hint {
+    font-size: 12px;
+    margin: 0;
+    padding: 6px 10px;
+    color: var(--wiki-muted);
+    border-left: 4px solid var(--dg-edge);
+    background: var(--wiki-background);
+  }
+  :root .expedition-desk .wiki-pane .catalog-status {
+    font-size: 11px;
+    line-height: 1.45;
+    padding: 4px 10px;
+  }
+  :root
+    .expedition-desk
+    .wiki-pane
+    .library-body:not(.has-detail)
+    > .wiki-content-drop,
+  :root
+    .expedition-desk
+    .wiki-pane
+    .library-body:not(.has-detail)
+    > .wiki-splitter {
+    display: none;
+  }
+  :root .expedition-desk .wiki-pane .library-body .catalog-list {
+    padding-inline: 4px;
+  }
+  :root .expedition-desk .wiki-pane .catalog-row .entry-name::before {
+    content: "⠿";
+    margin-right: 5px;
+    color: var(--wiki-muted);
+  }
+  :root .expedition-desk .wiki-pane .catalog-row .entry-name {
+    font-size: 13px;
+  }
+  :root
+    .expedition-desk
+    .wiki-pane
+    .catalog-list
+    :is(.catalog-row, .catalog-columns) {
+    min-width: max(100%, var(--desk-row-width, 0px));
+  }
+  :root
+    .expedition-desk
+    .wiki-pane
+    .catalog-list
+    :is(.catalog-row, .catalog-columns):has(> :nth-child(5)) {
+    --desk-row-width: 365px;
+  }
+  :root
+    .expedition-desk
+    .wiki-pane
+    .catalog-list
+    :is(.catalog-row, .catalog-columns):has(> :nth-child(7)) {
+    --desk-row-width: 445px;
+  }
+  :root .expedition-desk .wiki-pane .entry-detail {
+    padding-inline: 12px;
+  }
+  :root .expedition-desk .wiki-pane .entry-apply-bar {
+    flex-wrap: wrap;
+    padding: 6px;
+    background: var(--wiki-area);
+    border-left: 3px solid var(--dg-edge);
+  }
+  :root .expedition-desk .wiki-pane .entry-apply-bar > div:first-child {
+    flex: 1 1 110px;
+  }
+  :root .expedition-desk .wiki-pane .wiki-footer {
+    padding: 4px 8px;
+    gap: 10px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  @media (max-height: 600px) {
+    .expedition-desk .desk-hint {
+      display: none;
+    }
+    :root .expedition-desk .wiki-pane .wiki-header {
+      padding-block: 2px;
+      min-height: 30px;
+    }
+    :root .expedition-desk .wiki-pane .wiki-layout {
+      overflow: auto;
+    }
+    :root .expedition-desk .wiki-pane .wiki-layout .library-body {
+      min-height: 180px;
+    }
+  }
+}

@@ -49,7 +49,7 @@ for (const edition of ["2014", "2024"] as const) {
     const list = part.groups.flatMap((g) => g.fields).find((f) => f.id === "multiclass");
     assert.ok(list?.type === "list");
     assert.equal(list.edit, "both");
-    assert.equal(list.maxItems, 11);
+    assert.equal(list.maxItems, 12);
     assert.deepEqual(
       list.item.map((c) => c.id),
       ["classId", "level"],

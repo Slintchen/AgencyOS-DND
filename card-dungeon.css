@@ -1,0 +1,521 @@
+/* AgencyOS · Expedition ledger. Screen chrome only: the original A4 geometry,
+   cell artwork, virtual list row heights and print stylesheet belong to FullPeople. */
+@import "./card-design/desk.css";
+@media screen {
+  /* Upstream installs its palette inline on html. Inherit custom colours unchanged;
+     otherwise provide the same tokens here for the workspace AND its portals. */
+  :root body {
+    color-scheme: light;
+    --ui-background: #ede4cb;
+    --ui-surface: #fff9e7;
+    --ui-heading: #f7efd8;
+    --ui-band: #513d35;
+    --ui-bandInk: #fff4d6;
+    --ui-ink: #292337;
+    --ui-muted: #594c44;
+    --ui-line: #cabc9e;
+    --ui-accent: #923322;
+    --ui-button: var(--ui-surface);
+    --ui-buttonInk: var(--ui-ink);
+    --ui-buttonLine: #937657;
+    --ui-selected: #50313a;
+    --ui-selectedInk: #ffdc8b;
+    --dg-tint: #fbe1bd;
+    --dg-bevel: #e4d4b4;
+    --dg-shadow: #513d353b;
+    --wiki-background: var(--ui-surface);
+    --wiki-ink: var(--ui-ink);
+    --wiki-muted: var(--ui-muted);
+    --wiki-title: var(--ui-accent);
+    --wiki-link: var(--ui-accent);
+    --wiki-area: var(--ui-heading);
+    --wiki-line: var(--ui-line);
+    --wiki-entry: var(--ui-surface);
+    --wiki-entryInk: var(--ui-ink);
+    --wiki-selected: var(--dg-tint);
+    --wiki-selectedInk: var(--ui-accent);
+    --wiki-feature: var(--ui-heading);
+    --wiki-featureInk: var(--ui-ink);
+    --wiki-tableHeading: var(--ui-band);
+    --wiki-tableHeadingInk: var(--ui-bandInk);
+    --wiki-tableCell: var(--ui-surface);
+    --wiki-tableAlternate: var(--ui-heading);
+    --wiki-tableInk: var(--ui-ink);
+    --wiki-tableLine: var(--ui-line);
+    --suite-paper: var(--ui-surface);
+    --suite-surface: var(--ui-heading);
+    --suite-tone: var(--ui-accent);
+    --suite-hover: var(--dg-tint);
+    --suite-line: var(--ui-line);
+    --suite-ink: var(--ui-ink);
+    --suite-muted: var(--ui-muted);
+    --ink: var(--ui-ink);
+    --muted: var(--ui-muted);
+    --accent: var(--ui-accent);
+    --line: var(--ui-line);
+  }
+
+  :root[data-agency-theme="dark"] body {
+    color-scheme: dark;
+    --ui-background: #101925;
+    --ui-surface: #202d3b;
+    --ui-heading: #182332;
+    --ui-band: #0d1422;
+    --ui-ink: #fff2d3;
+    --ui-muted: #b7c5cd;
+    --ui-line: #425164;
+    --ui-accent: #ffcc78;
+    --ui-buttonLine: #78859a;
+    --dg-tint: #453334;
+    --dg-bevel: #334254;
+    --dg-shadow: #05091388;
+  }
+
+  :root body {
+    --dg-font:
+      "Cascadia Mono", Consolas, "HarmonyOS Sans SC", "Microsoft YaHei",
+      monospace;
+    --dg-gold: #ffdc8b;
+    --dg-edge: #c68342;
+    --dg-wall:
+      linear-gradient(#10192580 2px, #b1d0ce0c 2px 4px, transparent 4px) 0 0 /
+        100% 18px,
+      linear-gradient(90deg, #10192570 2px, transparent 2px) 12px 0 / 48px 36px
+        repeat-x,
+      linear-gradient(90deg, #10192570 2px, transparent 2px) 36px 18px / 48px
+        36px repeat-x,
+      #1c2837;
+    --dg-raised:
+      inset 0 2px #ffffff24, inset 0 -2px #0a0b1824,
+      0 2px var(--dg-shadow, #05091344);
+    accent-color: var(--ui-accent);
+    scrollbar-color: var(--ui-buttonLine) var(--ui-heading);
+  }
+
+  :root .app-shell :is(.sheet-pane, .sheet-pane.sheet-fullscreen) {
+    background:
+      linear-gradient(90deg, #9a805510 1px, transparent 1px) 0 0 / 24px 24px,
+      linear-gradient(#9a805510 1px, transparent 1px) 0 0 / 24px 24px,
+      var(--ui-background);
+  }
+
+  :root .app-shell .sheet-pane.sheet-editing {
+    outline-color: var(--dg-edge);
+    box-shadow: inset 0 0 0 2px var(--dg-edge);
+  }
+
+  :root .app-shell :is(.workspace-splitter, .wiki-splitter) {
+    background: var(--ui-band);
+    border-color: var(--ui-buttonLine);
+  }
+
+  :root .app-shell :is(.workspace-splitter, .wiki-splitter) span {
+    background: var(--dg-edge);
+    border-radius: 0;
+  }
+
+  /* Iron lintels, brass trim, and recessed controls. */
+  :root :is(.app-shell .app-header, .dialog .dialog-head, .announcement-head) {
+    --ui-ink: #fff4d6;
+    --ui-muted: #bdcbd2;
+    --ui-buttonInk: #fff4d6;
+    --ui-button: #26374a;
+    --ui-buttonLine: #64768c;
+    --ui-line: #48596c;
+    --ui-accent: var(--dg-gold);
+    background: var(--dg-wall);
+    color: var(--ui-ink);
+    border-bottom: 2px solid var(--dg-edge);
+    box-shadow: 0 2px #0d1422;
+  }
+
+  :root .app-shell .app-header {
+    min-height: 46px;
+    height: auto;
+    padding-block: 6px 8px;
+  }
+
+  :root
+    :is(
+      .app-header,
+      .pane-toolbar,
+      .mobile-tabs,
+      .sheet-pages,
+      .dialog,
+      .wiki-pane,
+      .announcement-panel
+    ),
+  :root
+    :is(
+      .app-header,
+      .pane-toolbar,
+      .mobile-tabs,
+      .sheet-pages,
+      .dialog,
+      .wiki-pane,
+      .announcement-panel
+    )
+    :is(button, input, select, textarea) {
+    font-family: var(--dg-font);
+  }
+
+  :root .app-shell .app-header .brand strong {
+    color: var(--ui-accent) !important;
+    text-shadow: 1px 2px #05091355;
+    letter-spacing: 0.06em;
+  }
+
+  :root .app-shell .app-header .button-count {
+    background: #50313a;
+    color: var(--dg-gold);
+    border: 1px solid var(--dg-edge);
+    border-radius: 1px;
+  }
+
+  :root .app-shell .pane-toolbar {
+    height: auto;
+    min-height: 40px;
+    padding-block: 5px;
+    row-gap: 5px;
+    border-bottom: 1px solid var(--ui-buttonLine);
+  }
+
+  :root
+    :is(
+      .app-header .header-tools,
+      .pane-toolbar,
+      .mobile-tabs,
+      .dialog,
+      .sheet-viewport .sheet-pages,
+      .wiki-reading-nav,
+      .wiki-header-actions,
+      .wiki-filters,
+      .wiki-pane .entry-detail,
+      .wiki-pane .empty-state
+    )
+    :is(button, .suite-website-link):not(
+      :where(.inline-reference, .text-link, .document-heading-toggle)
+    ) {
+    border-radius: 2px;
+    border-color: var(--ui-buttonLine);
+    color: var(--ui-buttonInk) !important;
+    background: var(--ui-button) !important;
+    box-shadow: var(--dg-raised);
+  }
+
+  :root .app-shell .app-header .header-tools :is(button, .suite-website-link) {
+    min-height: 30px;
+    font-size: 12px;
+  }
+
+  :root
+    :is(
+      .app-header .header-tools,
+      .pane-toolbar,
+      .dialog,
+      .mobile-tabs,
+      .sheet-viewport .sheet-pages,
+      .wiki-reading-nav,
+      .wiki-filters,
+      .wiki-pane .entry-detail
+    )
+    button:is(
+      [aria-pressed="true"],
+      [aria-selected="true"],
+      [aria-checked="true"],
+      [aria-current="page"],
+      .active
+    ) {
+    background: var(--ui-selected) !important;
+    color: var(--ui-selectedInk) !important;
+    border-color: var(--dg-edge);
+    box-shadow:
+      inset 0 -3px #0a0b1844,
+      inset 0 2px var(--dg-edge);
+    font-weight: 700;
+  }
+
+  :root
+    :is(
+      .app-header .header-tools,
+      .dialog,
+      .announcement-panel,
+      .wiki-pane .entry-detail
+    )
+    button.primary {
+    background: #9e3525 !important;
+    color: #fff9e7 !important;
+    border-color: #672224;
+    box-shadow:
+      inset 0 2px #ea8855,
+      inset 0 -3px #71222b,
+      0 2px var(--dg-shadow);
+  }
+
+  :root
+    :is(
+      .app-header .header-tools,
+      .pane-toolbar,
+      .mobile-tabs,
+      .dialog,
+      .sheet-pages,
+      .wiki-reading-nav,
+      .wiki-filters
+    )
+    :is(button, .suite-website-link):enabled:hover {
+    border-color: var(--dg-edge);
+    outline: 1px solid var(--dg-edge);
+    outline-offset: -1px;
+  }
+
+  :root
+    :is(.app-header, .pane-toolbar, .dialog, .wiki-filters)
+    button:enabled:active {
+    box-shadow: inset 0 2px #0a0b1844;
+  }
+
+  :root
+    :is(.app-shell, .dialog)
+    :is(button, input, select, summary, a, textarea):focus-visible {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: -2px;
+  }
+
+  /* Keep the per-character palette, print and image capture authoritative.
+     The card remains warm light paper in either room, even for fixed dark SVG ink. */
+  :root .sheet-pane .paper:not(.sheet-export, [data-agency-custom-card]) {
+    color-scheme: light;
+    --card-all-paper: #f7efd8 !important;
+    --card-all-surface: #fff9e7 !important;
+    --card-all-frame: #574641 !important;
+    --card-all-heading: #344357 !important;
+    --card-all-headingInk: #fff4d6 !important;
+    --card-all-ink: #292337 !important;
+    --card-all-badge: #923322 !important;
+    --suite-paper: #fff9e7;
+    --suite-surface: #ede4cb;
+    --suite-hover: #fbe1bd;
+    --suite-line: #cabc9e;
+    --suite-tone: #923322;
+    --accent: #923322;
+    --ui-accent: #923322;
+    --ui-ink: #292337;
+    --ui-surface: #fff9e7;
+    --ui-muted: #594c44;
+  }
+
+  :root
+    .sheet-pane
+    .paper:not(.sheet-export, [data-agency-custom-card])
+    .edition-divider {
+    font-family: var(--dg-font);
+    color: #923322;
+    letter-spacing: 0.04em;
+  }
+
+  :root .sheet-pane .sheet-viewport.screen-mode .sheet-pages {
+    background: var(--ui-background);
+  }
+
+  /* Wiki navigation, catalog selection and reading desk. */
+  :root
+    .app-shell
+    .wiki-pane
+    :is(
+      .wiki-reading-nav,
+      .global-search,
+      .wiki-search,
+      .wiki-reading-nav details p,
+      .wiki-reading-stage,
+      .wiki-content-drop,
+      .global-results,
+      .global-result
+    ) {
+    background: var(--wiki-background);
+    border-color: var(--wiki-line);
+    color: var(--wiki-ink);
+  }
+
+  :root .app-shell .wiki-pane .wiki-reading-nav {
+    min-height: 40px;
+    padding-block: 5px;
+    border-bottom: 1px solid var(--ui-buttonLine);
+  }
+
+  :root
+    .app-shell
+    .wiki-pane
+    :is(.empty-state, summary, .wiki-search > span:first-child) {
+    color: var(--wiki-muted);
+  }
+
+  :root
+    .app-shell
+    .wiki-pane
+    :is(.load-paused, .load-errors, .load-errors summary) {
+    color: var(--wiki-selectedInk);
+    background: var(--wiki-selected);
+    overflow-wrap: anywhere;
+  }
+
+  :root .app-shell .wiki-pane .load-paused {
+    font-size: 12px;
+    padding: 5px 10px;
+    margin: 0;
+  }
+
+  :root .app-shell .wiki-pane .category-tabs button {
+    font-size: 12px;
+    border-radius: 0;
+    padding-inline: 8px;
+  }
+
+  :root .app-shell .wiki-pane .category-tabs button:is(.active, :hover),
+  :root .app-shell .wiki-pane .catalog-row:is(.active, :hover) {
+    box-shadow: inset 0 -2px var(--dg-edge);
+    color: var(--wiki-selectedInk);
+  }
+
+  :root .wiki-pane .reading-placeholder {
+    color: var(--wiki-muted);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+  }
+
+  :root .wiki-pane .reading-placeholder::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    display: inline-block;
+    background: var(--dg-gold);
+    outline: 2px solid var(--dg-edge);
+    transform: rotate(45deg);
+    margin: 0 16px 2px 0;
+  }
+
+  :root .app-shell .wiki-pane .wiki-footer {
+    border-top: 2px solid var(--ui-line);
+    color: var(--wiki-link);
+  }
+
+  /* Dialogs are portals: scope by panel, not by the editor's DOM ancestry. */
+  :root
+    :is(
+      .dialog,
+      .announcement-panel,
+      .keyword-preview,
+      .global-results,
+      .character-context-menu
+    ) {
+    border: 2px solid var(--ui-band);
+    border-radius: 2px;
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    box-shadow:
+      inset 0 0 0 3px var(--dg-bevel, var(--ui-line)),
+      0 5px var(--dg-shadow, #05091366);
+  }
+
+  :root :is(.dialog, .announcement)::backdrop {
+    background: #0d142299;
+  }
+
+  :root
+    :is(.dialog, .announcement-panel)
+    :is(
+      .dialog-head h2,
+      .announcement-head h2,
+      .announcement-version,
+      .announcement-head button,
+      .dialog-head span
+    ) {
+    color: var(--ui-ink);
+  }
+
+  :root
+    :is(.dialog, .announcement-panel)
+    :is(
+      .dialog-body,
+      .book-list,
+      .announcement-body,
+      .settings-section,
+      .source-group,
+      .setting-row,
+      .source-row
+    ) {
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    border-color: var(--ui-line);
+  }
+
+  :root
+    :is(.dialog, .announcement-panel)
+    :is(
+      .manager-selection,
+      .book-heading,
+      .announcement-footer,
+      .announcement-body details
+    ) {
+    background: var(--ui-heading);
+    color: var(--ui-ink);
+    border-color: var(--ui-line);
+  }
+
+  :root
+    :is(.dialog, .announcement-panel)
+    :is(.settings-section h3, .announcement-body h3, a, summary) {
+    color: var(--ui-accent);
+  }
+
+  :root
+    :is(.dialog, .app-shell .wiki-pane)
+    :is(
+      input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="color"],
+        [type="range"]
+      ),
+      select,
+      textarea
+    ) {
+    background: var(--ui-heading);
+    color: var(--ui-ink);
+    border-color: var(--ui-buttonLine);
+    border-radius: 2px;
+    box-shadow: inset 2px 2px var(--dg-bevel, var(--ui-line));
+  }
+
+  :root :is(.dialog, .wiki-pane) :is(input, textarea)::placeholder {
+    color: var(--ui-muted);
+    opacity: 1;
+  }
+
+  /* The upstream toolbar has a fixed height at narrow sheet widths. Allow the
+     document to grow with wrapped controls rather than hiding the edit switch. */
+  @container sheetpane (max-width: 599px) {
+    :root .app-shell .pane-toolbar .toolbar-actions {
+      height: auto;
+      flex-wrap: wrap;
+      row-gap: 4px;
+      padding-bottom: 2px;
+    }
+  }
+
+  @media (max-width: 600px) {
+    :root .app-shell .app-header {
+      padding-block: 4px 6px;
+      row-gap: 5px;
+    }
+
+    :root .app-shell .pane-toolbar .toolbar-actions button {
+      padding-inline: 4px;
+    }
+
+    :root .app-shell .mobile-tabs button {
+      min-height: 34px;
+      font-size: 13px;
+      border-radius: 0;
+    }
+  }
+}

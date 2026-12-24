@@ -1,10 +1,23 @@
 import { encounters } from "./encounters.js";
 import { contract, moduleId } from "./encounter-api.js";
-import { defineModule } from "@agencyos/module-sdk";
-import type { ModuleContext, SheetKind, TacticalSource } from "@agencyos/module-sdk";
+import { defineModule, sdkVersion } from "@agencyos/module-sdk";
+import { monster } from "./monster.js";
+import { registerArchive } from "./private-card.js";
+import type {
+  ModuleContext,
+  SheetKind,
+  TacticalSource,
+} from "@agencyos/module-sdk";
 import { checks } from "./checks.js";
 import { classes, classLevel } from "./classes.js";
-import { fail, pb, rows, type Edition, type Part, type Values } from "./core.js";
+import {
+  fail,
+  pb,
+  rows,
+  type Edition,
+  type Part,
+  type Values,
+} from "./core.js";
 import { armorWeight, gear } from "./gear.js";
 import { magic } from "./magic.js";
 import { origin, speed } from "./origin.js";
@@ -24,7 +37,8 @@ function walking(v: Values, edition: Edition, hp: number) {
       feet += 10 + Math.floor((monk - 2) / 4) * 5;
     }
     if (armor !== "heavy" && classLevel(v, "barbarian") >= 5) feet += 10;
-    if (armor !== "heavy" && edition === "2024" && classLevel(v, "ranger") >= 6) feet += 10;
+    if (armor !== "heavy" && edition === "2024" && classLevel(v, "ranger") >= 6)
+      feet += 10;
   }
   const exhaustion = Number(v.exhaustion);
   if (exhaustion >= 6) return 0;
@@ -141,7 +155,8 @@ function encounter(edition: Edition): Part {
         return { message: `主持裁定：${text}` };
       }
       const key = params.cost as keyof typeof costs;
-      if (sheet.values[key]) fail(`本回合已使用${costs[key]}。额外行动请先由主持确认并手动调整。`);
+      if (sheet.values[key])
+        fail(`本回合已使用${costs[key]}。额外行动请先由主持确认并手动调整。`);
       const detail = String(params.description).trim();
       return {
         patch: { [key]: true },
@@ -151,7 +166,11 @@ function encounter(edition: Edition): Part {
   };
 }
 
-const tacticalCards: TacticalSource<Instance> = async ({ sheets }, table, generic) => {
+const tacticalCards: TacticalSource<Instance> = async (
+  { sheets },
+  table,
+  generic,
+) => {
   if (!generic) return [];
   const seats = [
     ...generic.seats.map((s) => ({ ...s, npc: false })),
@@ -160,7 +179,8 @@ const tacticalCards: TacticalSource<Instance> = async ({ sheets }, table, generi
   const cards = await Promise.all(seats.map((s) => sheets.get(s.sheetId)));
   return cards.flatMap((card, i) => {
     const seat = seats[i];
-    if (!card || card.module !== table.module || card.ownerId !== seat.userId) return [];
+    if (!card || card.module !== table.module || card.ownerId !== seat.userId)
+      return [];
     const hp = Number(card.computed.hp);
     return [
       {
@@ -171,7 +191,9 @@ const tacticalCards: TacticalSource<Instance> = async ({ sheets }, table, generi
         down:
           hp <= 0 ||
           Boolean(card.values.knockedOut) ||
-          rows(card.values, "conditions").some((row) => row.kind === "unconscious"),
+          rows(card.values, "conditions").some(
+            (row) => row.kind === "unconscious",
+          ),
         bars: [
           {
             name: "生命",
@@ -195,6 +217,7 @@ function rules(edition: Edition) {
     gear(edition),
     magic(edition),
     encounter(edition),
+    monster(),
   ];
   const handlers = new Map(
     parts.flatMap((part) => part.actions.map((a) => [a.id, part.run] as const)),
@@ -252,6 +275,8 @@ function rules(edition: Edition) {
 
 export function dnd5e() {
   const id = moduleId;
+  const [major, minor, patch] = sdkVersion.split(".").map(Number);
+  const supportsBoard = major > 0 || minor > 3 || (minor === 3 && patch >= 8);
   const editions = [rules("2024"), rules("2014")];
   function forKind(kind: string) {
     const book = editions.find((entry) => entry.kind.id === kind);
@@ -261,7 +286,7 @@ export function dnd5e() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.3.0",
+    version: "1.5.0",
     contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],
@@ -273,7 +298,13 @@ export function dnd5e() {
       `${id}.nc-sa-v1`,
       `${id}.dnd-card-web-v1`,
       `${id}.dnd-card-create-v1`,
+      `${id}.dnd-card-edit-v1`,
+      `${id}.dungeon-overview-v1`,
       `${id}.multiclass-v1`,
+      `${id}.archive-v1`,
+      `${id}.card-sync-v1`,
+      // Keep the minimum SDK compatible with installed 1.4 modules.
+      ...(supportsBoard ? [`${id}.board-encounter-v1`] : []),
     ],
     card: { material: "pixel", accent: "#B97728" },
     tables: {
@@ -307,7 +338,8 @@ export function dnd5e() {
       },
       async run(instance, call) {
         const book = forKind(call.sheet.kind);
-        if (call.table.ruleSet !== book.edition) fail("卡与本桌的规则版不一致。");
+        if (call.table.ruleSet !== book.edition)
+          fail("卡与本桌的规则版不一致。");
         await instance.combat.guard(call);
         const handler = book.handlers.get(call.action);
         if (!handler) fail("找不到该动作，请刷新角色卡。");
@@ -324,6 +356,7 @@ export function dnd5e() {
     },
     async register(ctx) {
       const { sheets, tactical, chat } = ctx;
+      registerArchive(ctx);
       return { sheets, tactical, chat, combat: await encounters(ctx) };
     },
   });

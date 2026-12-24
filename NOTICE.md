@@ -9,7 +9,7 @@ Changes: selected rules, names and numerical tables were translated, condensed, 
 本示例选取开放规则中的机制、名称与数表，翻译、简化并改写为计算逻辑、中文提示和可编辑记录。本模块许可不替代上述规则资料的 CC BY 4.0 许可。非官方作品，未经原作者背书。
 
 
-FullPeople © 2026 · [DND Card Web](https://github.com/FullPeople/DND-card-web/tree/e48c8e1a993fd4210e4f3b8a417d2c50afe1e449) · [license](LICENSE). AgencyOS-DND contributors added an AgencyOS export button, attribution links, embedded creation with separate local workspaces and a table adapter. No endorsement implied. [Corresponding source](https://github.com/Slintchen/AgencyOS-DND). Original platform example notice follows.
+FullPeople © 2026 · [DND Card Web](https://github.com/FullPeople/DND-card-web/tree/e48c8e1a993fd4210e4f3b8a417d2c50afe1e449) · [license](LICENSE). AgencyOS-DND contributors added an AgencyOS export button, attribution links, embedded creation and editing with separate local workspaces, a pixel dungeon theme, offline class choices and a table adapter. Version 1.5 adds a split character workshop with drag-and-drop, a separate Wiki reader and monster picker, opt-in private character backup, field-by-field synchronization and board-linked combat. External catalogues, translations and artwork remain subject to their respective rights; the module does not bundle those catalogues. No endorsement implied. [Corresponding source](https://github.com/Slintchen/AgencyOS-DND). Original platform example notice follows.
 
 MIT License
 

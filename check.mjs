@@ -32,7 +32,7 @@ const compilerOptions = {
   paths,
 };
 const files = (await readdir("test")).filter(
-  (f) => f.endsWith(".test.ts") && (f === "fifth.test.ts") === integration,
+  (f) => /\.test\.[jt]s$/.test(f) && (f === "fifth.test.ts") === integration,
 );
 const args =
   mode === "types"

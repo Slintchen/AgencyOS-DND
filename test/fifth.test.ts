@@ -26,7 +26,7 @@ test(
       }
     });
     const req = async (
-      method: "GET" | "POST" | "PATCH",
+      method: "GET" | "POST" | "PATCH" | "PUT",
       path: string,
       token: string,
       payload?: object,
@@ -192,6 +192,58 @@ test(
     await req("POST", tp + "/join", other, { sheetId: ally.id });
     await req("POST", tp + "/sheets", host, { sheetId: npc.id });
     await change({ dmNotes: "只有主持" }, host);
+    const original = `/dnd5e${path}/original`;
+    const sheetVersion = (await req("GET", path, player)).version;
+    const raw = {
+      schemaVersion: 1,
+      id: randomUUID(),
+      name: "松针",
+      player: "先锋",
+      notes: "原稿秘密",
+      edition: "2024",
+      abilities: { str: 17, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+      selections: [],
+      revision: 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const save = { version: 0, sheetVersion, json: JSON.stringify(raw) };
+    assert.deepEqual(await req("GET", original, player), {
+      version: 0,
+      json: null,
+    });
+    await req(
+      "PUT",
+      original,
+      player,
+      { ...save, json: JSON.stringify({ ...raw, edition: "2014" }) },
+      400,
+    );
+    await req(
+      "PUT",
+      original,
+      player,
+      { ...save, sheetVersion: sheetVersion + 1 },
+      409,
+    );
+    assert.equal((await req("PUT", original, player, save)).version, 1);
+    await req("PUT", original, player, save, 409);
+    for (const token of [host, other]) {
+      await req("GET", original, token, undefined, 404);
+      await req("PUT", original, token, save, 404);
+    }
+    assert.equal((await req("GET", original, player)).json, save.json);
+    assert.doesNotMatch(
+      JSON.stringify(await req("GET", path, host)),
+      /原稿秘密/,
+    );
+    assert.equal(
+      (await req("PUT", original, player, { ...save, version: 1, json: null }))
+        .version,
+      2,
+    );
+    await req("PUT", original, player, save, 409);
+    assert.equal((await req("GET", original, player)).json, null);
     assert.equal((await read(host)).dmNotes, "只有主持");
     assert.equal((await read()).dmNotes, undefined);
     assert.equal((await read(other)).journal, undefined);
@@ -327,6 +379,27 @@ test(
     );
     assert.doesNotMatch(JSON.stringify(publicView), /私密日志|只有主持|随行者/);
     await post(3, start, host, 409);
+    const overview = (token: string) => req("GET", "/dnd5e/overview", token);
+    await req("GET", "/dnd5e/overview", "", undefined, 401);
+    const personal = await overview(player);
+    assert.deepEqual(
+      [
+        personal.adventures,
+        personal.lives,
+        personal.battles,
+        personal.active,
+        personal.dungeons,
+      ],
+      [1, 1, 1, 1, 0],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(personal),
+      /松针|守卫|伏兵|私密日志|只有主持|sheetId/,
+    );
+    assert.equal((await overview(host)).dungeons, 5);
+    assert.equal((await overview(host)).battles, 1);
+    assert.equal((await overview(other)).battles, 0);
+    assert.deepEqual((await overview(stranger)).recent, []);
     await post(4, { op: "exit" }, player, 403);
     for (let i = 0; i < 3; i++)
       battle = await post(battle.version, { op: "next" });
@@ -361,6 +434,9 @@ test(
     assert.match(final.reason, /所有玩家角色阵亡/);
     await req("POST", tp + "/end", host, {});
     await req("GET", ep, host, undefined, 409);
+    const ended = await overview(player);
+    assert.deepEqual([ended.active, ended.completed, ended.battles], [0, 1, 3]);
+    assert.equal((await overview(host)).battles, 3);
     await run("quickAttack", {}, player, 409);
 
     const legacy = await create("2014", player, "旧版战士", { exhaustion: 2 });
@@ -392,16 +468,111 @@ test(
       16,
     );
     await req("POST", route + "/sheets", host, { sheetId: wrongNpc.id });
+    const tactical = route + "/tactical";
+    let grid = await req("GET", tactical, host);
+    async function move(action: object) {
+      grid = await req("POST", tactical, host, {
+        version: grid.version,
+        action,
+      });
+    }
+    const blank = Array(65).fill(0);
+    await move({
+      op: "settings",
+      settings: { ...grid.settings, enabled: true },
+    });
+    await move({
+      op: "publish",
+      scenes: [
+        {
+          id: "pass",
+          name: "山口",
+          width: 13,
+          height: 5,
+          ground: Array(65).fill(1),
+          rugs: blank,
+          objects: blank,
+          props: blank,
+          blocked: blank,
+        },
+      ],
+    });
+    await move({ op: "deploy", scene: "pass", id: legacy.id, x: 1, y: 2 });
+    await move({ op: "deploy", scene: "pass", id: wrongNpc.id, x: 3, y: 2 });
     await req("POST", route + "/start", host, {});
     const oldBattle = "/dnd5e" + route + "/encounter";
+    const placed = [
+      { id: legacy.id, faction: "甲", surprised: true },
+      { id: wrongNpc.id, faction: "乙", surprised: false },
+    ];
+    await req(
+      "POST",
+      oldBattle,
+      host,
+      {
+        ...start,
+        version: 0,
+        fighters: placed,
+        boardVersion: grid.version - 1,
+      },
+      409,
+    );
+    await req(
+      "POST",
+      oldBattle,
+      host,
+      {
+        ...start,
+        version: 0,
+        fighters: placed.map((f) => ({ ...f, x: 1, y: 2 })),
+      },
+      409,
+    );
     let first = await req("POST", oldBattle, host, {
       version: 0,
       ...start,
-      fighters: [
-        placement(legacy.id, 1, "甲", true),
-        placement(wrongNpc.id, 3, "乙"),
-      ],
+      fighters: placed,
+      boardVersion: grid.version,
     });
+    assert.ok(first.board && !first.paused);
+    const suspend = { version: first.version, op: "pause", paused: true };
+    await req("POST", oldBattle, player, suspend, 403);
+    const paused = await req("POST", oldBattle, host, suspend);
+    assert.ok(paused.paused);
+    await req(
+      "POST",
+      oldBattle,
+      host,
+      { version: paused.version, op: "next" },
+      409,
+    );
+    await move({ op: "manage", id: wrongNpc.id, hidden: true });
+    const redacted = await req("GET", oldBattle, player);
+    assert.doesNotMatch(
+      JSON.stringify(redacted),
+      /旧版守卫|"x":|"y":|boardVersion/,
+    );
+    assert.equal(redacted.fighters.length, 1);
+    await req(
+      "POST",
+      oldBattle,
+      host,
+      { version: paused.version, op: "pause", paused: false },
+      409,
+    );
+    await move({ op: "manage", id: wrongNpc.id, hidden: false });
+    await move({ op: "move", id: wrongNpc.id, scene: "pass", x: 4, y: 3 });
+    first = await req("POST", oldBattle, host, {
+      version: paused.version,
+      op: "pause",
+      paused: false,
+      mode: "manual",
+    });
+    assert.equal(
+      first.fighters.find((f: { id: string }) => f.id === wrongNpc.id).x,
+      4,
+    );
+    assert.equal(first.current, paused.current);
     const react = async (status: number) =>
       req(
         "POST",

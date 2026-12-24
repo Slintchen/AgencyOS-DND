@@ -40,24 +40,32 @@ function approach(b: Battle, actor: Fighter, target: Fighter, reach: number) {
 }
 
 export function act(b: Battle, cards: Map<string, ModuleSheet>, roll: Roll) {
+  if (b.paused) return;
   const actor = b.fighters.find((f) => f.id === b.current)!;
   const note = (text: string) => b.log.push(`${actor.name} · ${text}`);
   if (surprisedTurn(b, actor) || actor.disabled || actor.hp <= 0) {
     note("受突袭或失能，未行动。");
     return;
   }
-  const target = chooseTarget(b, actor, (n) => roll(`1d${n}`, "等距敌手抽签") - 1);
+  const v = cards.get(actor.id)!.values;
+  const weapon = String(v.mainWeapon);
+  const ranged = ranges[weapon];
+  const reach = ranged ?? (["glaive", "halberd", "lance", "pike", "whip"].includes(weapon) ? 2 : 1);
+  const target = chooseTarget(b, actor, (n, gap) =>
+    b.board && gap > reach ? 0 : roll(`1d${n}`, "等距敌手抽签") - 1,
+  );
   if (!target) {
     note("没有可攻击的敌手。");
     return;
   }
-  const v = cards.get(actor.id)!.values;
   const other = cards.get(target.id)!;
-  const weapon = String(v.mainWeapon);
-  const ranged = ranges[weapon];
-  const reach = ranged ?? (["glaive", "halberd", "lance", "pike", "whip"].includes(weapon) ? 2 : 1);
   const old = distance(actor, target);
-  approach(b, actor, target, reach);
+  if (b.board && old > reach) {
+    b.paused = true;
+    note("没有射程内的敌手，已暂停。请主持在沙盘移动棋子后恢复，或改为手动裁定。");
+    return;
+  }
+  if (!b.board) approach(b, actor, target, reach);
   const gap = distance(actor, target);
   if (old !== gap) note(`接近 ${target.name}，移至 (${actor.x}, ${actor.y})。`);
   if (gap > reach || weapon === "net") {

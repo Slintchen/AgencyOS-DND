@@ -5,7 +5,7 @@ import { classes, hitDie, maxHp, restoreFeatures, saves } from "../classes.js";
 import { abilities, defaults, type Edition, type Values } from "../core.js";
 
 const modern = classes("2024");
-const base = { ...defaults(modern), con: 13, cha: 16, wis: 18 };
+const base = { ...defaults(modern), con: 13, int: 16, cha: 16, wis: 18 };
 const ruleError = { status: 409, code: "DND5E_RULE" };
 function run(
   action: string,
@@ -18,6 +18,7 @@ function run(
 }
 
 const classesByDie: Record<string, number> = {
+  artificer: 8,
   barbarian: 12,
   fighter: 10,
   paladin: 10,

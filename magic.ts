@@ -51,6 +51,7 @@ const slots = [
 const ranks = Array.from({ length: 9 }, (_, i) => i + 1);
 const arcana = ranks.slice(5);
 const casting: Record<string, Ability> = {
+  artificer: "int",
   bard: "cha",
   cleric: "wis",
   druid: "wis",
@@ -60,12 +61,12 @@ const casting: Record<string, Ability> = {
   warlock: "cha",
   wizard: "int",
 };
-const halfCaster = (job: string) => job === "ranger" || job === "paladin";
+const paladinOrRanger = (job: string) => job === "ranger" || job === "paladin";
 
 function casters(v: Values, edition: Edition) {
   return classLevels(v).filter(
     ({ classId, level }) =>
-      casting[classId] && !(edition === "2014" && halfCaster(classId) && level === 1),
+      casting[classId] && !(edition === "2014" && paladinOrRanger(classId) && level === 1),
   );
 }
 
@@ -76,7 +77,9 @@ function pools(v: Values, edition: Edition) {
   let full = 0,
     half = 0;
   for (const { classId, level } of jobs) {
-    if (halfCaster(classId)) half += level;
+    // Artificer starts casting at level 1 and rounds up independently, even in 2014.
+    if (classId === "artificer") full += Math.ceil(level / 2);
+    else if (paladinOrRanger(classId)) half += level;
     else full += level;
   }
   const round = edition === "2014" && jobs.length > 1 ? Math.floor : Math.ceil;
@@ -105,9 +108,10 @@ function classSpells(v: Values, edition: Edition, job: string, level: number) {
     if (job === "sorcerer")
       return [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12, 13, 13, 14, 14, 15, 15, 15, 15][index];
     if (job === "paladin" && level === 1) return 0;
-    return Math.max(1, mod(v, casting[job]) + (job === "paladin" ? Math.floor(level / 2) : level));
+    const halfPrepared = job === "paladin" || job === "artificer";
+    return Math.max(1, mod(v, casting[job]) + (halfPrepared ? Math.floor(level / 2) : level));
   }
-  if (halfCaster(job))
+  if (paladinOrRanger(job) || job === "artificer")
     return [2, 3, 4, 5, 6, 6, 7, 7, 9, 9, 10, 10, 11, 11, 12, 12, 14, 14, 15, 15][index];
   if (job === "wizard")
     return [4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 16, 17, 18, 19, 21, 22, 23, 24, 25][index];
@@ -118,7 +122,9 @@ function classSpells(v: Values, edition: Edition, job: string, level: number) {
 function spellCounts(v: Values, edition: Edition, job: string, level: number) {
   const base = job === "wizard" || job === "cleric" ? 3 : job === "sorcerer" ? 4 : 2;
   const cantrips =
-    !casting[job] || halfCaster(job) ? 0 : base + Number(level >= 4) + Number(level >= 10);
+    !casting[job] || paladinOrRanger(job)
+      ? 0
+      : base + Number(level >= (job === "artificer" ? 14 : 4)) + Number(level >= 10);
   const known = edition === "2014" && ["bard", "ranger", "sorcerer", "warlock"].includes(job);
   return { cantrips, kind: known ? "已知" : "已准备", count: classSpells(v, edition, job, level) };
 }
@@ -417,7 +423,7 @@ function cost(v: Values, spell: Values, params: Values, edition: Edition) {
     if (
       edition === "2014" &&
       spell.source === "class" &&
-      !["bard", "cleric", "druid", "wizard"].some((id) => classLevel(v, id) > 0)
+      !["artificer", "bard", "cleric", "druid", "wizard"].some((id) => classLevel(v, id) > 0)
     )
       fail("该职业默认不具备仪式施法；若另有特性，请按额外来源记录。");
     return { label: `${base} 环仪式 · 另需 10 分钟`, rank: base, patch: {} };

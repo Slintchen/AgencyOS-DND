@@ -8,14 +8,17 @@ import {
   type SheetActionCall,
 } from "@agencyos/module-sdk";
 import { advance, begin, checkEnd, surprisedTurn, type Battle, type Fighter } from "./battle.js";
-import { moduleId, parseCommand, path, type Command } from "./encounter-api.js";
+import { moduleId, overviewPath, parseCommand, path, type Command } from "./encounter-api.js";
+import { overview, startHistory, type BattleSummary } from "./overview.js";
 import { act } from "./automation.js";
+import { battleBoard } from "./battle-board.js";
 import { fail, penalty, type Edition } from "./core.js";
 import { health } from "./vitality.js";
 
 type Change = { id: string; version: number; patch: Record<string, unknown> };
 type State = {
   _id: string;
+  history?: ReturnType<typeof startHistory>;
   version: number;
   b: Battle;
   pending?: Change[];
@@ -60,13 +63,14 @@ function refresh(b: Battle, cards: Map<string, ModuleSheet>) {
   for (const f of b.fighters) {
     const card = cards.get(f.id);
     if (!card) {
+      if (b.paused) continue;
       b.current = "";
       b.reason = "参战卡已离桌，请重新确认遭遇。";
       return;
     }
     Object.assign(f, stats(card, b.edition));
   }
-  checkEnd(b);
+  if (!b.paused) checkEnd(b);
 }
 function position(b: Battle, cmd: Extract<Command, { op: "position" }>) {
   const actor = b.fighters.find((f) => f.id === cmd.id);
@@ -81,6 +85,7 @@ export async function encounters(ctx: ModuleContext) {
   const dice = ctx.dice.registerModule();
   await dice.recover(collection);
   const driver = ctx.autoCombat!;
+  const readBoard = async (id: string) => (await ctx.tactical?.board?.(id)) ?? null;
   async function access(user: AuthUser, id: string) {
     const [entry] = await ctx.tables.find(user, [id]);
     if (!entry || (!entry.access.host && !entry.access.member)) throw forbidden();
@@ -109,6 +114,14 @@ export async function encounters(ctx: ModuleContext) {
     const { b, version } = state;
     const cards = await load(table, host ? undefined : new Set(b.fighters.map((f) => f.id)));
     if (!state.pending?.length) refresh(b, cards);
+    const snapshot = await readBoard(id);
+    const board = battleBoard(snapshot, b);
+    const bound = board.active || b.board;
+    const visible = (id: string) => host || !bound || board.token(id)?.hidden === false;
+    const fighters = b.fighters.filter((f) => visible(f.id));
+    // Historical entries are plain text; never try to redact by matching a name.
+    const publicFrom = fighters.length === b.fighters.length ? (b.publicFrom ?? 0) : b.log.length;
+    const boardIssue = host && board.active && b.current ? board.issue(b.fighters) : undefined;
     const roster = host
       ? seated(table)
           .filter((s) => cards.has(s.sheetId))
@@ -116,25 +129,33 @@ export async function encounters(ctx: ModuleContext) {
             id: s.sheetId,
             name: cards.get(s.sheetId)!.name,
             npc: s.npc,
+            ...(snapshot && board.token(s.sheetId) ? { token: board.token(s.sheetId) } : {}),
           }))
       : [];
     return {
       data: {
         version,
         mode: b.mode,
+        board: board.active,
+        paused: !!b.paused,
+        ...(snapshot && host ? { boardVersion: snapshot.version } : {}),
+        ...(boardIssue ? { boardIssue } : {}),
         round: b.round,
-        current: b.current,
+        current: !b.current || visible(b.current) ? b.current : "hidden",
         reason: b.reason,
-        log: b.log,
+        log: host ? b.log : b.log.filter((_, i) => i >= publicFrom || b.narration?.includes(i)),
         roster,
-        fighters: b.fighters.map(
+        fighters: fighters.map(
           ({ id, name, npc, faction, x, y, surprised, initiative, hp, dead, disabled }) => ({
             id,
             name,
             npc,
             faction,
-            x,
-            y,
+            ...(!bound
+              ? { x, y }
+              : host && snapshot && board.token(id)
+                ? board.position({ id })
+                : {}),
             surprised,
             initiative,
             dead,
@@ -221,12 +242,45 @@ export async function encounters(ctx: ModuleContext) {
     }
     let b = state.b;
     const wasRunning = !!b.current;
+    if (cmd.op === "pause") {
+      if (!wasRunning) fail("当前不在战斗中。");
+      if (!!b.paused === cmd.paused) fail(cmd.paused ? "战斗已暂停。" : "战斗尚未暂停。");
+      if (cmd.paused && cmd.mode) fail("请在恢复战斗时选择模式。");
+      b.paused = cmd.paused;
+    }
+    if (b.paused && (cmd.op === "next" || cmd.op === "mode")) fail("战斗已暂停，请先恢复。");
     refresh(b, cards);
+    const snapshot = await readBoard(id);
+    const board = battleBoard(snapshot, b);
+    if (b.current && board.active) b.board = true;
+    if (
+      "boardVersion" in cmd &&
+      cmd.boardVersion !== undefined &&
+      snapshot?.version !== cmd.boardVersion
+    )
+      throw conflict();
+    if (board.active && cmd.op === "position") fail("请直接在沙盘移动棋子。");
+    if (
+      board.active &&
+      (cmd.op === "start" ||
+        cmd.op === "mode" ||
+        cmd.op === "next" ||
+        (cmd.op === "pause" && !cmd.paused))
+    ) {
+      if (cmd.op === "start" && cmd.fighters.some((f) => f.x !== undefined || f.y !== undefined))
+        fail("参战位置由沙盘确定，请勿手填坐标。");
+      const issue = board.issue(cmd.op === "start" ? cmd.fighters : b.fighters);
+      if (issue) fail(issue);
+      if (cmd.op !== "start") {
+        for (const fighter of b.fighters) Object.assign(fighter, board.position(fighter));
+      }
+    }
     let drive = false;
     if (cmd.op === "narrate") {
       const actor = host
         ? "主持"
         : (cards.get(table.seats.find((s) => s.userId === user.id)?.sheetId ?? "")?.name ?? "玩家");
+      (b.narration ??= []).push(b.log.length);
       b.log.push(
         `${{ scene: "环境", intent: "宣言", result: "裁定" }[cmd.kind]} · ${actor}：${cmd.text}`,
       );
@@ -237,6 +291,7 @@ export async function encounters(ctx: ModuleContext) {
         if (!card) fail("只能选择本桌同版角色卡。");
         return {
           ...f,
+          ...board.position(f),
           name: card.name,
           npc: table.npcs.some((s) => s.sheetId === f.id),
           initiative: 0,
@@ -253,9 +308,13 @@ export async function encounters(ctx: ModuleContext) {
         new Set(participants.filter((f) => !f.dead && f.hp > 0).map((f) => f.faction)).size < 2
       )
         fail("需要至少一位存活玩家及两个可战阵营。");
-      const previous = b.log;
+      const previous = b;
       b = begin(participants, b.edition, cmd.mode, (purpose) => roll("1d20", purpose));
-      b.log.unshift(...previous, "战斗开始");
+      b.board = board.active;
+      b.narration = previous.narration ?? [];
+      // A new roster no longer tells us which previous combatants are hidden.
+      b.publicFrom = previous.board || b.board ? previous.log.length : (previous.publicFrom ?? 0);
+      b.log.unshift(...previous.log, "战斗开始");
       for (const f of b.fighters)
         patch(cards.get(f.id)!, { initiativeRoll: f.initiative, spentReaction: false });
       drive = true;
@@ -264,7 +323,13 @@ export async function encounters(ctx: ModuleContext) {
       switch (cmd.op) {
         case "exit":
           b.current = "";
+          b.paused = false;
           b.reason = "主持手动离开战斗轮";
+          break;
+        case "pause":
+          b.log.push(cmd.paused ? "主持暂停了战斗，改为自由裁定。" : "主持恢复了战斗。");
+          if (cmd.mode) b.mode = cmd.mode;
+          drive = !cmd.paused;
           break;
         case "position":
           position(b, cmd);
@@ -293,15 +358,19 @@ export async function encounters(ctx: ModuleContext) {
         `第 ${turn.round} 轮 · ${f.name}${blocked ? " 受突袭，本回合不能移动或行动" : f.hp === 0 ? " 请核对死亡豁免" : " 的回合"}`,
       );
     }
-    if (drive && cmd.op !== "mode") enterTurn(b);
+    if (drive && (cmd.op === "next" || cmd.op === "start")) enterTurn(b);
     if (drive && b.mode === "npc" && b.current) {
       b = await driver.drain<Battle, boolean>(b, {
         running: (s) =>
-          !!s.current && s.mode === "npc" && !!s.fighters.find((f) => f.id === s.current)?.npc,
+          !!s.current &&
+          !s.paused &&
+          s.mode === "npc" &&
+          !!s.fighters.find((f) => f.id === s.current)?.npc,
         prepare: async (s) => structuredClone(s),
         decide: () => true,
         apply: (s) => {
           const hit = act(s, cards, roll);
+          if (s.paused) return;
           if (hit) patch(cards.get(hit.id)!, hit.patch);
           refresh(s, cards);
           if (s.current) {
@@ -319,18 +388,33 @@ export async function encounters(ctx: ModuleContext) {
       });
     }
     if (wasRunning && !b.current) b.log.push(`战斗结束 · ${b.reason}`);
-    b.log = b.log.slice(-120);
+    const removed = b.log.length - 120;
+    if (removed > 0) {
+      b.log = b.log.slice(removed);
+      b.publicFrom = Math.max(0, (b.publicFrom ?? 0) - removed);
+      b.narration = (b.narration ?? []).filter((i) => i >= removed).map((i) => i - removed);
+    }
     const next: State = {
       _id: id,
       version: cmd.version + 1,
       b,
       pending: [...changes.values()],
     };
+    // Rolls and patches are still only drafts. Reject a moved/disabled/new map
+    // before the encounter CAS makes the result durable.
+    if ((drive || cmd.op === "position") && (await readBoard(id))?.version !== snapshot?.version)
+      throw conflict();
     try {
       const saved = await collection.updateOne(
         { _id: id, version: cmd.version, "pending.0": { $exists: false } },
         {
-          $set: { version: next.version, b, pending: next.pending },
+          $set: {
+            version: next.version,
+            b,
+            pending: next.pending,
+            // Only a committed start counts, in the same CAS as the battle itself.
+            ...(cmd.op === "start" ? { history: startHistory(table, state, b.fighters) } : {}),
+          },
           $push: { _pendingDice: { $each: batch.drafts } },
         },
         { upsert: cmd.version === 0 },
@@ -343,6 +427,21 @@ export async function encounters(ctx: ModuleContext) {
     await dice.settleCommitted(collection, id);
     await settle(next, table);
   }
+  ctx.app.get("/api/v1" + overviewPath, async (req) => ({
+    data: await overview(ctx.tables, req.user, (ids, countsOnly) =>
+      collection
+        .find<BattleSummary>(
+          { _id: { $in: ids } },
+          {
+            projection: {
+              [`history.counts.${req.user.id}`]: 1,
+              ...(!countsOnly && { "history.limited": 1, "b.fighters.id": 1, "b.fighters.npc": 1 }),
+            },
+          },
+        )
+        .toArray(),
+    ),
+  }));
   ctx.app.get<{ Params: { id: string } }>(route, (req) => view(req.user, req.params.id));
   ctx.app.post<{ Params: { id: string } }>(route, { bodyLimit: 32768 }, async (req) => {
     const { id } = req.params;
@@ -375,7 +474,7 @@ export async function encounters(ctx: ModuleContext) {
       const state = await collection.findOne({ _id: call.table.id });
       if (state?.pending?.length) throw conflict();
       const b = state?.b;
-      if (!b?.current) return;
+      if (!b?.current || b.paused) return;
       const f = b.fighters.find((f) => f.id === call.sheet.id);
       if (!f) return;
       if (call.action === "beginTurn" || call.action === "rollInitiative")
