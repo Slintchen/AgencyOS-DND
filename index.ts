@@ -1,3 +1,3 @@
-import { fifth } from "./module.js";
+import { dnd5e } from "./module.js";
 
-export default fifth();
+export default dnd5e();

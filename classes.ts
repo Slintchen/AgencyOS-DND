@@ -3,7 +3,6 @@ import {
   fail,
   labels,
   mod,
-  pb,
   rows,
   type Ability,
   type Edition,
@@ -30,27 +29,69 @@ function career(v: Values) {
   return careers[String(v.classId ?? "fighter")];
 }
 
+const classOptions = Object.entries(careers).map(([value, entry]) => ({
+  value,
+  label: entry.name,
+}));
+
+// Old cards have no multiclass list. Only the secondary levels are stored so a
+// change to total level can never leave two conflicting primary levels behind.
+export function classLevel(v: Values, id?: string): number {
+  const other = rows(v, "multiclass");
+  if (id !== undefined && id !== (v.classId ?? "fighter"))
+    return Number(other.find((row) => row.classId === id)?.level ?? 0);
+  return Number(v.level) - other.reduce((sum, row) => sum + Number(row.level), 0);
+}
+
+export function validateMulticlass(v: Values): void {
+  if (v.multiclass === undefined) return;
+  if (!Array.isArray(v.multiclass)) fail("兼职应为副职列表。");
+  if (!v.multiclass.length) return;
+  if (typeof v.classId !== "string" || !Object.hasOwn(careers, v.classId)) fail("请选择主职。");
+  if (typeof v.level !== "number" || !Number.isInteger(v.level) || v.level < 1 || v.level > 20)
+    fail("总等级须为 1 至 20 的整数。");
+  const seen = new Set([v.classId]);
+  for (const row of rows(v, "multiclass")) {
+    if (!row || typeof row.classId !== "string" || !Object.hasOwn(careers, row.classId))
+      fail("请选择有效的副职。");
+    if (seen.has(row.classId)) fail("主职与副职不能重复，同一职业请合并等级。");
+    seen.add(row.classId);
+    if (typeof row.level !== "number" || !Number.isInteger(row.level) || row.level < 1)
+      fail("每项副职等级须为正整数。");
+  }
+  if (classLevel(v) < 1) fail("副职等级之和须小于总等级，请为主职保留至少 1 级。");
+}
+
+export function classLevels(v: Values) {
+  const entry = (classId: string, level: number) => ({ classId, level, ...careers[classId] });
+  return [
+    entry(String(v.classId ?? "fighter"), classLevel(v)),
+    ...rows(v, "multiclass").map((row) => entry(String(row.classId), Number(row.level))),
+  ];
+}
+
 export function hitDie(v: Values): number {
   return career(v).die;
 }
 
 export function saves(v: Values, edition: Edition = "2024"): Ability[] {
-  const level = Number(v.level);
-  if (v.classId === "monk" && level >= 14) return [...abilities];
-  const trained = [...career(v).saves];
-  if (v.classId === "rogue" && level >= 15) {
-    trained.push("wis");
-    if (edition === "2024") trained.push("cha");
+  if (classLevel(v, "monk") >= 14) return [...abilities];
+  const trained = new Set(career(v).saves);
+  if (classLevel(v, "rogue") >= 15) {
+    trained.add("wis");
+    if (edition === "2024") trained.add("cha");
   }
-  return trained;
+  return [...trained];
 }
 
 // Before exhaustion. The same fixed-gain calculation applies in both editions.
 export function maxHp(v: Values, _edition: Edition): number {
-  const die = hitDie(v);
   const con = mod(v, "con");
-  const gain = Math.max(1, die / 2 + 1 + con);
-  const base = die + con + (Number(v.level) - 1) * gain;
+  let base = hitDie(v) + con;
+  for (const [index, { die, level }] of classLevels(v).entries()) {
+    const gain = Math.max(1, die / 2 + 1 + con);
+    base += (level - Number(index === 0)) * gain;
+  }
   return Math.max(1, base + Number(v.hpAdjustment ?? 0));
 }
 
@@ -449,7 +490,7 @@ function classTraining(v: Values, edition: Edition) {
     warlock: "简易武器；轻甲",
     wizard: arcane,
   };
-  const level = Number(v.level);
+  const level = classLevel(v);
   const mastery: Record<string, number> = {
     barbarian: 2 + Number(level >= 4) + Number(level >= 10),
     fighter: 3 + Number(level >= 4) + Number(level >= 10) + Number(level >= 16),
@@ -490,16 +531,16 @@ type Pool = {
 };
 
 // Assign each counter to a stable slot even when a lower-level feature is not yet available.
-function resources(v: Values, edition: Edition) {
+function resources(v: Values, edition: Edition, id = String(v.classId)) {
   const modern = edition === "2024";
-  const level = Number(v.level);
+  const level = classLevel(v, id);
   const pools: Pool[] = [];
   function add(slot: 1 | 2 | 3 | 4, name: string, max: number, refresh: Pool["refresh"] = "long") {
     const key = counters[slot - 1];
     pools.push({ key, name, max, refresh, spent: Number(v[key] ?? 0) });
   }
   const available = (a: Ability) => Math.max(1, mod(v, a));
-  switch (v.classId) {
+  switch (id) {
     case "barbarian":
       if (!modern && level === 20) break;
       add(1, "狂暴", 2 + [3, 6, 12, 17].filter((n) => level >= n).length, modern ? "one" : "long");
@@ -549,7 +590,7 @@ function resources(v: Values, edition: Edition) {
       break;
     case "ranger":
       if (!modern) break;
-      add(1, "猎人印记免位", pb(v));
+      add(1, "猎人印记免位", 2 + Math.floor((level - 1) / 4));
       if (level >= 10) add(2, "不知疲倦", available("wis"));
       if (level >= 14) add(3, "自然面纱", available("wis"));
       break;
@@ -576,54 +617,60 @@ function resources(v: Values, edition: Edition) {
 }
 
 export function martialDie(v: Values, edition: Edition): number {
-  const level = Number(v.level);
+  const level = classLevel(v, "monk");
   const die = level >= 17 ? 10 : level >= 11 ? 8 : level >= 5 ? 6 : 4;
   return edition === "2024" ? die + 2 : die;
 }
 
 function classNotes(v: Values, edition: Edition) {
-  const level = Number(v.level);
-  const modern = edition === "2024";
+  const jobs = classLevels(v);
   const notes = [
-    `生命骰 d${hitDie(v)}`,
+    jobs.length === 1
+      ? `生命骰 d${hitDie(v)}`
+      : jobs.map(({ name, level, die }) => `${name} ${level}级（d${die}）`).join(" / "),
     `豁免：${saves(v, edition)
       .map((a) => labels[a])
       .join("、")}`,
   ];
   if (
-    level >= 5 &&
-    ["barbarian", "fighter", "monk", "paladin", "ranger"].includes(String(v.classId))
+    jobs.some(
+      ({ classId, level }) =>
+        level >= 5 && ["barbarian", "fighter", "monk", "paladin", "ranger"].includes(classId),
+    )
   ) {
-    const attacks = v.classId === "fighter" && level >= 11 ? (level >= 20 ? 4 : 3) : 2;
+    const fighter = classLevel(v, "fighter");
+    const attacks = fighter >= 20 ? 4 : fighter >= 11 ? 3 : 2;
     notes.push(`攻击动作可攻 ${attacks} 次`);
   }
-  switch (v.classId) {
-    case "barbarian":
-      notes.push(`狂暴伤害 +${level >= 16 ? 4 : level >= 9 ? 3 : 2}`);
-      break;
-    case "bard":
-      notes.push(`激励 d${6 + 2 * Math.min(3, Math.floor(level / 5))}`);
-      break;
-    case "fighter":
-      notes.push(`回气治疗 1d10+${level}`);
-      break;
-    case "monk":
-      notes.push(`武艺 d${martialDie(v, edition)}`);
-      break;
-    case "rogue":
-      notes.push(`偷袭 ${Math.ceil(level / 2)}d6（每回合至多一次）`);
-      break;
-    case "warlock": {
-      const unlocks = modern ? [1, 2, 2, 5, 5, 7, 9, 12, 15, 18] : [2, 2, 5, 7, 9, 12, 15, 18];
-      notes.push(`祈唤 ${unlocks.filter((n) => level >= n).length} 项`);
-      break;
+  const modern = edition === "2024";
+  for (const { classId, level } of jobs)
+    switch (classId) {
+      case "barbarian":
+        notes.push(`狂暴伤害 +${level >= 16 ? 4 : level >= 9 ? 3 : 2}`);
+        break;
+      case "bard":
+        notes.push(`激励 d${6 + 2 * Math.min(3, Math.floor(level / 5))}`);
+        break;
+      case "fighter":
+        notes.push(`回气治疗 1d10+${level}`);
+        break;
+      case "monk":
+        notes.push(`武艺 d${martialDie(v, edition)}`);
+        break;
+      case "rogue":
+        notes.push(`偷袭 ${Math.ceil(level / 2)}d6（每回合至多一次）`);
+        break;
+      case "warlock": {
+        const unlocks = modern ? [1, 2, 2, 5, 5, 7, 9, 12, 15, 18] : [2, 2, 5, 7, 9, 12, 15, 18];
+        notes.push(`祈唤 ${unlocks.filter((n) => level >= n).length} 项`);
+        break;
+      }
+      case "sorcerer": {
+        const upgrades = Number(level >= 10) + Number(level >= 17);
+        if (level >= (modern ? 2 : 3)) notes.push(`超魔 ${2 + upgrades * (modern ? 2 : 1)} 项`);
+        break;
+      }
     }
-    case "sorcerer": {
-      const upgrades = Number(level >= 10) + Number(level >= 17);
-      if (level >= (modern ? 2 : 3)) notes.push(`超魔 ${2 + upgrades * (modern ? 2 : 1)} 项`);
-      break;
-    }
-  }
   return notes.join("；");
 }
 
@@ -637,7 +684,7 @@ export function restoreFeatures(
     if (rest === "long" || pool.refresh === "short") patch[pool.key] = 0;
     else if (pool.refresh === "one")
       patch[pool.key] = Math.max(0, Math.min(pool.max, pool.spent) - 1);
-    else if (edition === "2014" && v.classId === "sorcerer" && v.level === 20)
+    else if (edition === "2014" && classLevel(v, "sorcerer") === 20)
       patch[pool.key] = Math.max(0, Math.min(pool.max, pool.spent) - 4);
   }
   const features = rows(v, "features");
@@ -669,9 +716,9 @@ function spendClass(v: Values, edition: Edition, key: string, amount: number) {
     extra = v.classId === "monk" ? "专注点已回满，另结算武艺骰加等级的治疗。" : "狂暴次数已回满。";
   }
   if (v.classId === "sorcerer" && key === "thirdSpent") {
-    const used = Math.min(Number(v.level), Number(v.classSpent));
+    const used = Math.min(classLevel(v), Number(v.classSpent));
     if (!used) fail("术法点已满，无需使用术法复原。");
-    const restored = Math.min(used, Math.floor(Number(v.level) / 2));
+    const restored = Math.min(used, Math.floor(classLevel(v) / 2));
     patch.classSpent = used - restored;
     extra = `恢复 ${restored} 术法点。`;
   }
@@ -696,18 +743,15 @@ export function classes(edition: Edition): Part {
       {
         id: "career",
         label: "职业与升级",
-        hint: "先选职业和总等级，再按下方进度登记子职、专长、熟练与属性。按单职业固定生命成长，兼职、掷骰升级及 NPC 数值由主持裁定后手调。经验不自动升级。",
+        hint: "主职是角色第 1 级的职业。按各职业等级计算固定生命成长与特性，按总等级计算经验和熟练加值。副职训练、子职、专长及掷骰升级差额请按主持裁定登记。经验不自动升级。",
         fields: [
           {
             id: "classId",
             type: "choice",
             edit: "both",
-            label: "职业",
+            label: "主职",
             default: "fighter",
-            options: Object.entries(careers).map(([value, entry]) => ({
-              value,
-              label: entry.name,
-            })),
+            options: classOptions,
           },
           {
             id: "level",
@@ -718,9 +762,21 @@ export function classes(edition: Edition): Part {
             max: 20,
             default: 1,
           },
+          {
+            id: "multiclass",
+            type: "list",
+            edit: "both",
+            label: "兼职 · 副职与等级",
+            hint: "单职业留空。每项副职只填一次，主职等级 = 总等级 − 副职等级之和，至少保留 1 级。升副职时请同时增加总等级。是否允许带兼职入座由本桌主持决定。",
+            maxItems: classOptions.length - 1,
+            item: [
+              { id: "classId", type: "choice", label: "副职", options: classOptions },
+              { id: "level", type: "integer", label: "副职等级", min: 1, max: 19, default: 1 },
+            ],
+          },
           { id: "xp", type: "integer", edit: "both", label: "累计经验 XP", min: 0, max: 99999999 },
           { id: "xpProgress", type: "text", computed: true, label: "下一级" },
-          { id: "careerDetails", type: "text", computed: true, label: "职业速查" },
+          { id: "careerDetails", type: "text", computed: true, label: "职业速查", maxLength: 500 },
           {
             id: "classSkills",
             type: "text",
@@ -732,7 +788,7 @@ export function classes(edition: Edition): Part {
             id: "classTraining",
             type: "text",
             computed: true,
-            label: "职业装备与工具训练",
+            label: "主职装备与工具训练",
             hint: "在装备区核对训练与熟练；子职、专长等额外来源另计。",
           },
           {
@@ -740,7 +796,7 @@ export function classes(edition: Edition): Part {
             type: "text",
             computed: true,
             label: "已解锁特性与选择",
-            maxLength: 500,
+            maxLength: 1000,
           },
           { id: "subclass", type: "text", edit: "both", label: "子职 / 流派", maxLength: 100 },
           {
@@ -766,7 +822,7 @@ export function classes(edition: Edition): Part {
         id: "classPools",
         label: "职业资源",
         hint:
-          "按可用量前的编号消耗。长休全部回满；短休按标注恢复。" +
+          "主职按编号消耗。副职资源请在下方「自定义特性与次数」登记，重复特性与共享次数由主持裁定。长休全部回满；短休按标注恢复。" +
           (edition === "2024"
             ? "先攻回满与术法复原在触发时自行点击。"
             : "20 级术士短休另回 4 点术法点。") +
@@ -777,7 +833,7 @@ export function classes(edition: Edition): Part {
             type: "text",
             computed: true,
             label: "当前可用 / 上限",
-            maxLength: 300,
+            maxLength: 1000,
           },
           ...counters.map((id, i) => ({
             id,
@@ -833,7 +889,7 @@ export function classes(edition: Edition): Part {
         label: "升一级",
         group: "career",
         run: "both",
-        hint: "只更新等级；里程碑须先征得主持同意。",
+        hint: "提升主职与总等级各 1 级，副职等级不变；里程碑须先征得主持同意。",
         params: [
           {
             id: "basis",
@@ -864,6 +920,8 @@ export function classes(edition: Edition): Part {
       { id: "useFeature", label: "使用特性", list: "features", run: "both", params: [amountParam] },
     ],
     compute(v) {
+      validateMulticlass(v);
+      const jobs = classLevels(v);
       const level = Number(v.level);
       const next = xpByLevel[level];
       const gap = next - Number(v.xp);
@@ -871,6 +929,13 @@ export function classes(edition: Edition): Part {
         const n = counters.indexOf(pool.key) + 1;
         return `${n}. ${pool.name} ${Math.max(0, pool.max - pool.spent)}/${pool.max}（${refreshLabels[pool.refresh]}）`;
       });
+      const extra = jobs
+        .slice(1)
+        .flatMap(({ classId, name }) =>
+          resources(v, edition, classId).map(
+            (pool) => `${name}·${pool.name} ${pool.max}（${refreshLabels[pool.refresh]}）`,
+          ),
+        );
       return {
         xpProgress:
           level === 20
@@ -879,9 +944,16 @@ export function classes(edition: Edition): Part {
         careerDetails: classNotes(v, edition),
         classSkills: skillChoices(String(v.classId), edition),
         classTraining: classTraining(v, edition),
-        classProgress: progress(String(v.classId), level, edition),
-        classResources:
-          available.join("；") || "当前没有计次职业资源。法术位另记，其他特性可在下方添加。",
+        classProgress: jobs
+          .map(
+            ({ classId, level, name }) =>
+              (jobs.length > 1 ? `【${name}】` : "") + progress(classId, level, edition),
+          )
+          .join("；"),
+        classResources: [
+          available.join("；") || "当前没有主职计次资源。法术位另记，其他特性可在下方添加。",
+          ...(extra.length ? [`副职上限参考（手动登记）：${extra.join("；")}`] : []),
+        ].join(" · "),
       };
     },
     async run({ action, sheet, params, item }) {
@@ -895,7 +967,7 @@ export function classes(edition: Edition): Part {
             fail(`经验不足，升至 ${level + 1} 级需要 ${xpByLevel[level]} XP。`);
           return {
             patch: { level: level + 1 },
-            message: `${career(v).name}按${milestone ? "里程碑" : "经验"}升至 ${level + 1} 级，请核对新增特性与选择。`,
+            message: `${career(v).name}按${milestone ? "里程碑" : "经验"}升至 ${classLevel(v) + 1} 级（总等级 ${level + 1}），请核对新增特性与选择。`,
           };
         }
         case "useClassFeature":

@@ -4,7 +4,7 @@ import type {
   SheetNumberField,
   SheetScalarField,
 } from "@agencyos/module-sdk";
-import { saves } from "./classes.js";
+import { classLevel, saves } from "./classes.js";
 import {
   abilities,
   d20,
@@ -79,7 +79,7 @@ const dc: SheetNumberField = {
 function proficiency(v: Values, rank: unknown, jack: boolean): number {
   if (rank === "expert") return pb(v) * 2;
   if (rank === "trained") return pb(v);
-  if (rank === "half" || (jack && v.classId === "bard" && Number(v.level) >= 2)) {
+  if (rank === "half" || (jack && classLevel(v, "bard") >= 2)) {
     return Math.floor(pb(v) / 2);
   }
   return 0;
@@ -329,8 +329,7 @@ export function checks(edition: Edition): Part {
       const roll = await d20(call, purpose, modifier + Number(params.bonus) - fatigue, style);
       let { text, total } = roll;
       if (
-        v.classId === "rogue" &&
-        Number(v.level) >= (legacy ? 11 : 7) &&
+        classLevel(v, "rogue") >= (legacy ? 11 : 7) &&
         (rank === "trained" || rank === "expert") &&
         roll.natural < 10
       ) {

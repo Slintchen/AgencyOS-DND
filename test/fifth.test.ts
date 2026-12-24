@@ -1,199 +1,441 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import fifth from "../index.js";
+import dnd5e from "../index.js";
 import { buildApp } from "@host/app";
 
-test("远征手册 · 单模块双版、车卡与实桌裁定、地图、施法和休息", { timeout: 90000 }, async (t) => {
-  const dbName = `triangle_fifth_${randomUUID().replaceAll("-", "")}`;
-  const { app, db } = await buildApp({
-    dbName,
-    mongoUri: process.env.TEST_MONGODB_URI!,
-    logger: false,
-    installed: [fifth],
-    openHosting: true,
-  });
-  t.after(async () => {
-    try {
-      assert.equal(db.databaseName, dbName);
-      await db.dropDatabase();
-    } finally {
-      await app.close();
-    }
-  });
-  const req = async (
-    method: "GET" | "POST" | "PATCH",
-    path: string,
-    token: string,
-    payload?: object,
-    status = 200,
-  ) => {
-    const response = await app.inject({
-      method,
-      url: `/api/v1${path}`,
-      headers: token ? { authorization: `Bearer ${token}` } : {},
-      ...(payload ? { payload } : {}),
+test(
+  "远征手册 · 单模块双版、车卡与实桌裁定、地图、施法和休息",
+  { timeout: 90000 },
+  async (t) => {
+    assert.equal(dnd5e.id, "dnd5e");
+    const dbName = `triangle_dnd5e_${randomUUID().replaceAll("-", "")}`;
+    const { app, db } = await buildApp({
+      dbName,
+      mongoUri: process.env.TEST_MONGODB_URI!,
+      logger: false,
+      installed: [dnd5e],
+      openHosting: true,
     });
-    assert.equal(response.statusCode, status, `${method} ${path}: ${response.body.slice(0, 600)}`);
-    return status >= 400 ? response.json().error : response.json().data;
-  };
-  const account = async (displayName: string) =>
-    (
-      await req(
+    t.after(async () => {
+      try {
+        assert.equal(db.databaseName, dbName);
+        await db.dropDatabase();
+      } finally {
+        await app.close();
+      }
+    });
+    const req = async (
+      method: "GET" | "POST" | "PATCH",
+      path: string,
+      token: string,
+      payload?: object,
+      status = 200,
+    ) => {
+      const response = await app.inject({
+        method,
+        url: `/api/v1${path}`,
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+        ...(payload ? { payload } : {}),
+      });
+      assert.equal(
+        response.statusCode,
+        status,
+        `${method} ${path}: ${response.body.slice(0, 600)}`,
+      );
+      return status >= 400 ? response.json().error : response.json().data;
+    };
+    const account = async (displayName: string) =>
+      (
+        await req(
+          "POST",
+          "/auth/register",
+          "",
+          {
+            displayName,
+            email: `${randomUUID()}@dnd5e.test`,
+            password: randomUUID(),
+          },
+          201,
+        )
+      ).token as string;
+    const host = await account("主持"),
+      player = await account("先锋"),
+      other = await account("同伴");
+    const create = (year: string, token: string, name: string, values = {}) =>
+      req(
         "POST",
-        "/auth/register",
-        "",
-        { displayName, email: `${randomUUID()}@fifth.test`, password: randomUUID() },
+        "/sheets",
+        token,
+        { module: dnd5e.id, kind: `adventurer${year}`, name, values },
         201,
-      )
-    ).token as string;
-  const host = await account("主持"),
-    player = await account("先锋"),
-    other = await account("同伴");
-  const create = (year: string, token: string, name: string, values = {}) =>
-    req(
+      );
+    const hero = await create("2024", player, "松针", { journal: "私密日志" });
+    const path = `/sheets/${hero.id}`;
+    const read = async (token = player) =>
+      (await req("GET", path, token)).values;
+    const change = (values: object, token = player) =>
+      req("PATCH", path, token, { values });
+    assert.deepEqual(
+      [hero.values.str, hero.values.hp, hero.values.ac, hero.values.walkFeet],
+      [17, 12, 18, 30],
+    );
+    const npc = await create("2024", host, "岩壁守卫", {
+      diesAtZero: true,
+      level: 12,
+    });
+    const ally = await create("2024", other, "随行者");
+    const table = await req(
       "POST",
-      "/sheets",
-      token,
-      { module: fifth.id, kind: `adventurer${year}`, name, values },
+      "/tables",
+      host,
+      { module: dnd5e.id, ruleSet: "2024", title: "山口" },
       201,
     );
-  const hero = await create("2024", player, "松针", { journal: "私密日志" });
-  const path = `/sheets/${hero.id}`;
-  const read = async (token = player) => (await req("GET", path, token)).values;
-  const change = (values: object, token = player) => req("PATCH", path, token, { values });
-  assert.deepEqual(
-    [hero.values.str, hero.values.hp, hero.values.ac, hero.values.walkFeet],
-    [17, 12, 18, 30],
-  );
-  const npc = await create("2024", host, "岩壁守卫", { diesAtZero: true });
-  const ally = await create("2024", other, "随行者");
-  const table = await req(
-    "POST",
-    "/tables",
-    host,
-    { module: fifth.id, ruleSet: "2024", title: "山口" },
-    201,
-  );
-  assert.equal(table.ruleSet, "2024");
-  assert.equal(hero.kind, "adventurer2024");
-  const wrong = await create("2014", player, "旧版先锋");
-  const wrongNpc = await create("2014", host, "旧版守卫");
-  const tp = `/tables/${table.id}`;
-  const run = (action: string, params: object = {}, token = player, status = 201, item?: string) =>
-    req(
-      "POST",
-      `${path}/actions/${action}`,
-      token,
-      { tableId: table.id, params, ...(item ? { item } : {}) },
-      status,
+    assert.equal(table.ruleSet, "2024");
+    assert.equal(hero.kind, "adventurer2024");
+    const wrong = await create("2014", player, "旧版先锋");
+    const wrongNpc = await create("2014", host, "旧版守卫");
+    const tp = `/tables/${table.id}`;
+    assert.equal(table.allowMulticlass, false);
+    for (const year of ["2014", "2024"]) {
+      const mix = {
+        classId: "fighter",
+        level: 5,
+        multiclass: [{ classId: "wizard", level: 3 }],
+      };
+      const adventurer = await create(year, player, "兼修奥术", mix);
+      const helper = await create(year, host, "奥术向导", mix);
+      assert.equal(adventurer.values.multiclass[0].level, 3);
+      const launch = (allowMulticlass: boolean) =>
+        req(
+          "POST",
+          "/tables",
+          host,
+          {
+            module: dnd5e.id,
+            ruleSet: year,
+            allowMulticlass,
+            title: `边境 ${year}`,
+          },
+          201,
+        );
+      const on = await launch(true),
+        off = await launch(false);
+      assert.equal(on.allowMulticlass, true);
+      for (const [suffix, sheet, token] of [
+        ["join", adventurer, player],
+        ["sheets", helper, host],
+      ] as const) {
+        assert.equal(
+          (
+            await req(
+              "POST",
+              `/tables/${off.id}/${suffix}`,
+              token,
+              { sheetId: sheet.id },
+              400,
+            )
+          ).code,
+          "TABLE_RULE_MISMATCH",
+        );
+        await req("POST", `/tables/${on.id}/${suffix}`, token, {
+          sheetId: sheet.id,
+        });
+      }
+      const single = await create(year, player, "游历者");
+      await req("POST", `/tables/${off.id}/join`, player, {
+        sheetId: single.id,
+      });
+      assert.equal(
+        (
+          await req(
+            "PATCH",
+            `/sheets/${single.id}`,
+            player,
+            { values: mix },
+            400,
+          )
+        ).code,
+        "TABLE_RULE_MISMATCH",
+      );
+      await req("POST", `/tables/${off.id}/leave`, player, {});
+      await req("PATCH", `/sheets/${single.id}`, player, { values: mix });
+    }
+    const run = (
+      action: string,
+      params: object = {},
+      token = player,
+      status = 201,
+      item?: string,
+    ) =>
+      req(
+        "POST",
+        `${path}/actions/${action}`,
+        token,
+        { tableId: table.id, params, ...(item ? { item } : {}) },
+        status,
+      );
+    assert.equal(
+      (await req("POST", tp + "/join", player, { sheetId: wrong.id }, 400))
+        .code,
+      "TABLE_RULE_MISMATCH",
     );
-  assert.equal(
-    (await req("POST", tp + "/join", player, { sheetId: wrong.id }, 400)).code,
-    "TABLE_RULE_MISMATCH",
-  );
-  assert.equal(
-    (await req("POST", tp + "/sheets", host, { sheetId: wrongNpc.id }, 400)).code,
-    "TABLE_RULE_MISMATCH",
-  );
-  await req("PATCH", path, player, { kind: "adventurer2014" }, 400);
-  await req("POST", tp + "/join", player, {}, 400);
-  await req("POST", tp + "/join", player, { sheetId: hero.id });
-  await req("POST", tp + "/join", other, { sheetId: ally.id });
-  await req("POST", tp + "/sheets", host, { sheetId: npc.id });
-  await change({ dmNotes: "只有主持" }, host);
-  assert.equal((await read(host)).dmNotes, "只有主持");
-  assert.equal((await read()).dmNotes, undefined);
-  assert.equal((await read(other)).journal, undefined);
-  await req("PATCH", path, player, { values: { dmNotes: "越权" } }, 403);
-  await run("quickAttack", {}, player, 409);
-  const rolled = await run("rollScores");
-  assert.equal(rolled.rolls.length, 6);
-  assert.equal((await read()).str, 17);
-  await run("assignScores", { source: "rolled" }, player, 409);
-  await run("assignScores", { source: "rolled", confirm: true });
-  assert.match((await read()).scoreAudit, /符合本次掷骰记录/);
-  await run("assignScores", { confirm: true });
-  assert.equal((await read()).str, 17);
-  const map = async (token: string) => req("GET", tp + "/tactical", token);
-  const board = await map(host);
-  assert.equal(board.cards.length, 3);
-  assert.equal(board.cards.find((c: { id: string }) => c.id === npc.id).bars[0].see, "hosts");
-  assert.deepEqual(
-    (await map(player)).cards.map((c: { id: string }) => c.id),
-    [hero.id],
-  );
-  await req("POST", tp + "/start", host, {});
-  await run("assignScores", { confirm: true }, player, 409);
-  await run("ruling", { decision: "不应发送" }, player, 403);
-  await run("takeDamage", { amount: 1 }, other, 403);
-  assert.match((await run("ruling", { decision: "掩体有效" }, host)).messages[0].text, /掩体有效/);
-  await run("rollInitiative");
-  assert.ok((await read()).initiativeRoll >= 3);
-  const attack = await run("quickAttack", { mode: "adv", targetAc: 14 });
-  assert.equal(attack.rolls.length, 2);
-  assert.doesNotMatch(JSON.stringify(attack), /私密日志|只有主持/);
-  await run("quickDamage", { critical: true });
-  await run("rollSkill", { skill: "athletics", dc: 12 });
-  await run("rollSave", { ability: "dex" });
-  await run("spend");
-  assert.equal((await run("spend", {}, player, 409)).code, "FIFTH_RULE");
-  await run("beginTurn");
-  await run("grantTempHp", { amount: 3 });
-  await run("takeDamage", { amount: 15 }, host);
-  const down = (await map(player)).cards[0];
-  assert.deepEqual([down.bars[0].current, down.movement, down.down], [0, 0, true]);
-  await run("stabilize", {}, host);
-  await run("heal", { amount: 3 });
-  await run("shortRest", { dice: 1 });
-  await run("longRest");
-  assert.equal((await read()).hp, 12);
-  await run("levelUp", { basis: "milestone" });
-  assert.equal((await read()).hpMax, 20);
-  await change({ classId: "cleric", wis: 16 });
-  await run("addSpell", { sample: "bless" });
-  const spell = (await read()).spells[0];
-  for (let i = 1; i <= 3; i++) {
-    await run("castSpell", {}, player, 201, spell.id);
-    assert.equal((await read()).slotUsed1, i);
-  }
-  await run("castSpell", {}, player, 409, spell.id);
-  assert.equal((await read()).concentration, spell.name);
-  await run("takeDamage", { amount: (await read()).hp });
-  assert.equal((await read()).concentration, "");
-  await run("heal", { amount: 1 });
-  await run("longRest");
-  assert.equal((await read()).slotUsed1, 0);
-  await req("POST", tp + "/end", host, {});
-  await run("quickAttack", {}, player, 409);
+    assert.equal(
+      (await req("POST", tp + "/sheets", host, { sheetId: wrongNpc.id }, 400))
+        .code,
+      "TABLE_RULE_MISMATCH",
+    );
+    await req("PATCH", path, player, { kind: "adventurer2014" }, 400);
+    await req("POST", tp + "/join", player, {}, 400);
+    await req("POST", tp + "/join", player, { sheetId: hero.id });
+    await req("POST", tp + "/join", other, { sheetId: ally.id });
+    await req("POST", tp + "/sheets", host, { sheetId: npc.id });
+    await change({ dmNotes: "只有主持" }, host);
+    assert.equal((await read(host)).dmNotes, "只有主持");
+    assert.equal((await read()).dmNotes, undefined);
+    assert.equal((await read(other)).journal, undefined);
+    await req("PATCH", path, player, { values: { dmNotes: "越权" } }, 403);
+    await run("quickAttack", {}, player, 409);
+    const rolled = await run("rollScores");
+    assert.equal(rolled.rolls.length, 6);
+    assert.equal((await read()).str, 17);
+    await run("assignScores", { source: "rolled" }, player, 409);
+    await run("assignScores", { source: "rolled", confirm: true });
+    assert.match((await read()).scoreAudit, /符合本次掷骰记录/);
+    await run("assignScores", { confirm: true });
+    assert.equal((await read()).str, 17);
+    const map = async (token: string) => req("GET", tp + "/tactical", token);
+    const board = await map(host);
+    assert.equal(board.cards.length, 3);
+    assert.equal(
+      board.cards.find((c: { id: string }) => c.id === npc.id).bars[0].see,
+      "hosts",
+    );
+    assert.deepEqual(
+      (await map(player)).cards.map((c: { id: string }) => c.id),
+      [hero.id],
+    );
+    await req("POST", tp + "/start", host, {});
+    await run("assignScores", { confirm: true }, player, 409);
+    await run("ruling", { decision: "不应发送" }, player, 403);
+    await run("takeDamage", { amount: 1 }, other, 403);
+    assert.match(
+      (await run("ruling", { decision: "掩体有效" }, host)).messages[0].text,
+      /掩体有效/,
+    );
+    await run("rollInitiative");
+    assert.ok((await read()).initiativeRoll >= 3);
+    const attack = await run("quickAttack", { mode: "adv", targetAc: 14 });
+    assert.equal(attack.rolls.length, 2);
+    assert.doesNotMatch(JSON.stringify(attack), /私密日志|只有主持/);
+    await run("quickDamage", { critical: true });
+    await run("rollSkill", { skill: "athletics", dc: 12 });
+    await run("rollSave", { ability: "dex" });
+    await run("spend");
+    assert.equal((await run("spend", {}, player, 409)).code, "DND5E_RULE");
+    await run("beginTurn");
+    await run("grantTempHp", { amount: 3 });
+    await run("takeDamage", { amount: 15 }, host);
+    const down = (await map(player)).cards[0];
+    assert.deepEqual(
+      [down.bars[0].current, down.movement, down.down],
+      [0, 0, true],
+    );
+    await run("stabilize", {}, host);
+    await run("heal", { amount: 3 });
+    await run("shortRest", { dice: 1 });
+    await run("longRest");
+    assert.equal((await read()).hp, 12);
+    await run("levelUp", { basis: "milestone" });
+    assert.equal((await read()).hpMax, 20);
+    await change({ classId: "cleric", wis: 16 });
+    await run("addSpell", { sample: "bless" });
+    const spell = (await read()).spells[0];
+    for (let i = 1; i <= 3; i++) {
+      await run("castSpell", {}, player, 201, spell.id);
+      assert.equal((await read()).slotUsed1, i);
+    }
+    await run("castSpell", {}, player, 409, spell.id);
+    assert.equal((await read()).concentration, spell.name);
+    await run("takeDamage", { amount: (await read()).hp });
+    assert.equal((await read()).concentration, "");
+    await run("heal", { amount: 1 });
+    await run("longRest");
+    assert.equal((await read()).slotUsed1, 0);
+    const enemy = await create("2024", host, "山道伏兵", {
+      diesAtZero: true,
+      level: 12,
+    });
+    const beforeBattle = (await read()).hp;
+    await req("POST", tp + "/sheets", host, { sheetId: enemy.id });
+    const ep = "/dnd5e" + tp + "/encounter";
+    const post = (version: number, cmd: object, actor = host, status = 200) =>
+      req("POST", ep, actor, { version, ...cmd }, status);
+    const placement = (
+      id: string,
+      x: number,
+      faction: string,
+      surprised = false,
+    ) => ({
+      id,
+      x,
+      y: 2,
+      faction,
+      surprised,
+    });
+    const fighters = [
+      placement(hero.id, 2, "前锋", true),
+      placement(npc.id, 35, "守卫"),
+      placement(enemy.id, 36, "伏兵"),
+    ];
+    const start = { op: "start", mode: "manual", fighters };
+    const stranger = await account("外人");
+    await req("GET", ep, stranger, undefined, 403);
+    assert.equal((await req("GET", ep, host)).roster.length, 4);
+    await post(0, start, player, 403);
+    await post(0, { op: "narrate", kind: "result", text: "越权" }, player, 403);
+    await post(0, { op: "narrate", kind: "scene", text: "山口有一扇门" });
+    await post(1, { op: "narrate", kind: "intent", text: "推门" }, player);
+    const ruling = await post(2, {
+      op: "narrate",
+      kind: "result",
+      text: "门开了",
+    });
+    assert.match(ruling.log.join(" "), /山口.*推门.*门开了/);
+    await post(
+      3,
+      { ...start, fighters: [fighters[0], fighters[0]] },
+      host,
+      409,
+    );
+    await post(
+      3,
+      { ...start, fighters: [fighters[0], placement(wrongNpc.id, 1, "旧")] },
+      host,
+      409,
+    );
+    let battle = await post(3, start);
+    assert.equal(battle.round, 1);
+    assert.match(battle.log.join(" "), /受突袭劣势/);
+    const publicView = await req("GET", ep, player);
+    assert.deepEqual(publicView.roster, []);
+    assert.equal(
+      publicView.fighters.filter((f: { hp?: number }) => f.hp !== undefined)
+        .length,
+      1,
+    );
+    assert.doesNotMatch(JSON.stringify(publicView), /私密日志|只有主持|随行者/);
+    await post(3, start, host, 409);
+    await post(4, { op: "exit" }, player, 403);
+    for (let i = 0; i < 3; i++)
+      battle = await post(battle.version, { op: "next" });
+    assert.equal(battle.round, 2);
+    assert.equal(battle.current, publicView.current);
+    battle = await post(battle.version, { op: "exit" });
+    assert.equal(battle.current, "");
+    assert.match(battle.reason, /主持/);
+    battle = await post(battle.version, { ...start, mode: "npc" });
+    assert.equal(battle.current, hero.id);
+    battle = await post(battle.version, { op: "next" });
+    assert.equal(battle.current, hero.id);
+    assert.match(
+      battle.log.join(" "),
+      /岩壁守卫 · .*山道伏兵|山道伏兵 · .*岩壁守卫/,
+    );
+    assert.equal((await read()).hp, beforeBattle);
+    battle = await post(battle.version, { op: "exit" });
+    for (const id of [npc.id, enemy.id])
+      await req(
+        "POST",
+        `/sheets/${id}/actions/longRest`,
+        host,
+        { tableId: table.id },
+        201,
+      );
+    const last = await post(battle.version, start);
+    assert.ok(last.current);
+    await run("takeDamage", { amount: 1000 }, host);
+    const final = await req("GET", ep, player);
+    assert.equal(final.current, "");
+    assert.match(final.reason, /所有玩家角色阵亡/);
+    await req("POST", tp + "/end", host, {});
+    await req("GET", ep, host, undefined, 409);
+    await run("quickAttack", {}, player, 409);
 
-  const legacy = await create("2014", player, "旧版战士", { exhaustion: 2 });
-  assert.deepEqual([legacy.values.str, legacy.values.walkFeet], [16, 15]);
-  assert.equal(legacy.values.boost1, undefined);
-  const old = await req(
-    "POST",
-    "/tables",
-    host,
-    { module: fifth.id, ruleSet: "2014", title: "旧路" },
-    201,
-  );
-  const route = `/tables/${old.id}`;
-  assert.equal(
-    (await req("POST", route + "/join", player, { sheetId: hero.id }, 400)).code,
-    "TABLE_RULE_MISMATCH",
-  );
-  await req("POST", route + "/join", player, { sheetId: legacy.id });
-  await req(
-    "POST",
-    `/sheets/${legacy.id}/actions/assignScores`,
-    player,
-    { tableId: old.id, params: { confirm: true } },
-    201,
-  );
-  assert.equal((await req("GET", `/sheets/${legacy.id}`, player)).values.str, 16);
-  await req("POST", route + "/start", host, {});
-  await req("POST", `/sheets/${legacy.id}/actions/longRest`, player, { tableId: old.id }, 201);
-  assert.equal((await req("GET", `/sheets/${legacy.id}`, player)).values.exhaustion, 1);
-  assert.equal((await read()).classId, "cleric");
-  await req("POST", route + "/end", host, {});
-});
+    const legacy = await create("2014", player, "旧版战士", { exhaustion: 2 });
+    assert.deepEqual([legacy.values.str, legacy.values.walkFeet], [16, 15]);
+    assert.equal(legacy.values.boost1, undefined);
+    const old = await req(
+      "POST",
+      "/tables",
+      host,
+      { module: dnd5e.id, ruleSet: "2014", title: "旧路" },
+      201,
+    );
+    const route = `/tables/${old.id}`;
+    assert.equal(
+      (await req("POST", route + "/join", player, { sheetId: hero.id }, 400))
+        .code,
+      "TABLE_RULE_MISMATCH",
+    );
+    await req("POST", route + "/join", player, { sheetId: legacy.id });
+    await req(
+      "POST",
+      `/sheets/${legacy.id}/actions/assignScores`,
+      player,
+      { tableId: old.id, params: { confirm: true } },
+      201,
+    );
+    assert.equal(
+      (await req("GET", `/sheets/${legacy.id}`, player)).values.str,
+      16,
+    );
+    await req("POST", route + "/sheets", host, { sheetId: wrongNpc.id });
+    await req("POST", route + "/start", host, {});
+    const oldBattle = "/dnd5e" + route + "/encounter";
+    let first = await req("POST", oldBattle, host, {
+      version: 0,
+      ...start,
+      fighters: [
+        placement(legacy.id, 1, "甲", true),
+        placement(wrongNpc.id, 3, "乙"),
+      ],
+    });
+    const react = async (status: number) =>
+      req(
+        "POST",
+        `/sheets/${legacy.id}/actions/spend`,
+        player,
+        { tableId: old.id, params: { cost: "spentReaction" } },
+        status,
+      );
+    await react(409);
+    if (first.current !== legacy.id)
+      first = await req("POST", oldBattle, host, {
+        version: first.version,
+        op: "next",
+      });
+    assert.equal(first.current, legacy.id);
+    await react(409);
+    const after = await req("POST", oldBattle, host, {
+      version: first.version,
+      op: "next",
+    });
+    await react(201);
+    await req("POST", oldBattle, host, { version: after.version, op: "exit" });
+    await req(
+      "POST",
+      `/sheets/${legacy.id}/actions/longRest`,
+      player,
+      { tableId: old.id },
+      201,
+    );
+    assert.equal(
+      (await req("GET", `/sheets/${legacy.id}`, player)).values.exhaustion,
+      1,
+    );
+    assert.equal((await read()).classId, "cleric");
+    await req("POST", route + "/end", host, {});
+  },
+);

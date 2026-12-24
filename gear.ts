@@ -1,6 +1,6 @@
 import type { SheetActionCall, SheetNumberField, SheetScalarField } from "@agencyos/module-sdk";
 import { inspirationRoll, useInspiration } from "./checks.js";
-import { martialDie } from "./classes.js";
+import { classLevel, classLevels, martialDie } from "./classes.js";
 import {
   abilities,
   d20,
@@ -36,11 +36,38 @@ const armors: Record<string, Armor> = {
   chainShirt: { name: "链甲衫", category: "medium", base: 13, lb: 20 },
   scale: { name: "鳞甲", category: "medium", base: 14, lb: 45, noisy: true },
   breastplate: { name: "胸甲", category: "medium", base: 14, lb: 20 },
-  halfPlate: { name: "半身板甲", category: "medium", base: 15, lb: 40, noisy: true },
+  halfPlate: {
+    name: "半身板甲",
+    category: "medium",
+    base: 15,
+    lb: 40,
+    noisy: true,
+  },
   ring: { name: "环甲", category: "heavy", base: 14, lb: 40, noisy: true },
-  chainMail: { name: "链甲", category: "heavy", base: 16, lb: 55, noisy: true, strength: 13 },
-  splint: { name: "条板甲", category: "heavy", base: 17, lb: 60, noisy: true, strength: 15 },
-  plate: { name: "全身板甲", category: "heavy", base: 18, lb: 65, noisy: true, strength: 15 },
+  chainMail: {
+    name: "链甲",
+    category: "heavy",
+    base: 16,
+    lb: 55,
+    noisy: true,
+    strength: 13,
+  },
+  splint: {
+    name: "条板甲",
+    category: "heavy",
+    base: 17,
+    lb: 60,
+    noisy: true,
+    strength: 15,
+  },
+  plate: {
+    name: "全身板甲",
+    category: "heavy",
+    base: 18,
+    lb: 65,
+    noisy: true,
+    strength: 15,
+  },
 };
 
 export function armorWeight(v: Values): ArmorWeight {
@@ -58,8 +85,14 @@ function defense(v: Values, edition: Edition) {
     const dex = mod(v, "dex");
     ac += category === "medium" ? Math.min(2, dex) : dex;
     if (category === "none") {
-      if (v.classId === "barbarian") ac += Math.max(0, mod(v, "con"));
-      if (v.classId === "monk" && !v.shield) ac += Math.max(0, mod(v, "wis"));
+      // Unarmored Defense never stacks. In 2014 only the first source applies.
+      const sources = classLevels(v).filter(
+        ({ classId }) => classId === "barbarian" || classId === "monk",
+      );
+      const bonuses = (edition === "2014" ? sources.slice(0, 1) : sources).map(({ classId }) =>
+        classId === "barbarian" ? mod(v, "con") : v.shield ? 0 : mod(v, "wis"),
+      );
+      ac += Math.max(0, ...bonuses);
     }
   }
   if (armor?.noisy) notes.push("隐匿劣势");
@@ -156,7 +189,14 @@ const modernWeapons: Record<string, Weapon> = {
     mastery: "slow",
     hands: true,
   },
-  pistol: { name: "手枪", die: 10, damage: "穿刺", lb: 3, ability: "dex", mastery: "vex" },
+  pistol: {
+    name: "手枪",
+    die: 10,
+    damage: "穿刺",
+    lb: 3,
+    ability: "dex",
+    mastery: "vex",
+  },
 };
 
 const legacyWeapons: Record<string, Weapon> = {
@@ -174,7 +214,7 @@ function weaponProfile(v: Values, row: Values, edition: Edition) {
   const weapon = arsenal(edition)[String(row.weapon)];
   const name = String(row.name ?? "").trim() || weapon?.name || "自定武器";
   const martialArts =
-    row.weapon === "unarmed" && v.classId === "monk" && armorWeight(v) === "none" && !v.shield;
+    row.weapon === "unarmed" && classLevel(v, "monk") > 0 && armorWeight(v) === "none" && !v.shield;
   const preferred = martialArts ? "finesse" : (weapon?.ability ?? "str");
   const auto =
     preferred === "finesse" ? (Number(v.dex) > Number(v.str) ? "dex" : "str") : preferred;
@@ -192,6 +232,9 @@ function weaponProfile(v: Values, row: Values, edition: Edition) {
   const damageType = weapon?.damage ?? (String(row.damageType).trim() || "自定");
   const mastery = edition === "2024" && row.mastered ? weapon?.mastery : undefined;
   const notes: string[] = [];
+  const heavyDisadvantage =
+    !!weapon?.heavy &&
+    (edition === "2014" ? v.size === "small" || v.size === "tiny" : Number(v[preferred]) < 13);
   if (mastery) {
     const extra =
       mastery === "topple"
@@ -220,7 +263,18 @@ function weaponProfile(v: Values, row: Values, edition: Edition) {
     `${name} · ${labels[ability]}，命中 ${signed(hit)}，伤害 ${formula}`,
     ...notes,
   ].join("；");
-  return { name, hit, damage, modifier, count, die, damageType, summary, notes };
+  return {
+    name,
+    hit,
+    damage,
+    modifier,
+    count,
+    die,
+    damageType,
+    heavyDisadvantage,
+    summary,
+    notes,
+  };
 }
 
 function mainHand(v: Values) {
@@ -232,6 +286,10 @@ function mainHand(v: Values) {
     hitBonus: v.mainMagic,
     damageBonus: v.mainMagic,
   };
+}
+
+export function mainAttack(v: Values, edition: Edition) {
+  return weaponProfile(v, mainHand(v), edition);
 }
 
 async function strike(call: SheetActionCall, edition: Edition, row: Values) {
@@ -288,7 +346,10 @@ function pay(v: Values, params: Values) {
   const amount = Number(params.amount);
   const from = Number(v[coin.id]);
   if (from >= amount)
-    return { patch: { [coin.id]: from - amount }, message: `支付 ${amount} ${coin.label}` };
+    return {
+      patch: { [coin.id]: from - amount },
+      message: `支付 ${amount} ${coin.label}`,
+    };
   if (!params.exchange) fail("此面额不足，请先兑换或允许自动换零。");
   let rest = wealth(v) - amount * coin.cp;
   if (rest < 0) fail("随身钱币总值不足。");
@@ -306,7 +367,9 @@ function useItem(v: Values, item: Values, amount: number) {
   if (!entry || Number(entry.quantity) < amount) fail("该物品数量不足，请检查背包。");
   const quantity = Number(entry.quantity) - amount;
   return {
-    patch: { inventory: inventory.map((row) => (row === entry ? { ...row, quantity } : row)) },
+    patch: {
+      inventory: inventory.map((row) => (row === entry ? { ...row, quantity } : row)),
+    },
     message: `消耗 ${String(entry.name).trim() || "物品"} × ${amount}，剩余 ${quantity}`,
   };
 }
@@ -372,7 +435,12 @@ const damageParams: SheetScalarField[] = [
   { id: "offhand", type: "boolean", label: "不加正属性伤害（如轻型额外攻击）" },
   bonus,
 ];
-const categories = { none: "无甲", light: "轻甲", medium: "中甲", heavy: "重甲" };
+const categories = {
+  none: "无甲",
+  light: "轻甲",
+  medium: "中甲",
+  heavy: "重甲",
+};
 
 export function gear(edition: Edition): Part {
   const modern = edition === "2024";
@@ -383,7 +451,10 @@ export function gear(edition: Edition): Part {
         ? ""
         : "1";
     const mastery = modern && w.mastery ? ` · ${masteries[w.mastery].split("：")[0]}` : "";
-    return { value, label: `${w.name} · ${dice}${w.damage}${mastery} · ${w.lb} 磅` };
+    return {
+      value,
+      label: `${w.name} · ${dice}${w.damage}${mastery} · ${w.lb} 磅`,
+    };
   });
   const attackParams: SheetScalarField[] = [
     mode,
@@ -420,7 +491,13 @@ export function gear(edition: Edition): Part {
             edit: "both",
             default: true,
           },
-          { id: "shield", label: "装备盾牌", type: "boolean", edit: "both", default: true },
+          {
+            id: "shield",
+            label: "装备盾牌",
+            type: "boolean",
+            edit: "both",
+            default: true,
+          },
           {
             id: "shieldTrained",
             label: "受过盾牌训练",
@@ -428,17 +505,31 @@ export function gear(edition: Edition): Part {
             edit: "both",
             default: true,
           },
-          { ...integer("acBonus", "额外 AC（魔法、防御风格等）", -30, 50), edit: "both" },
+          {
+            ...integer("acBonus", "额外 AC（魔法、防御风格等）", -30, 50),
+            edit: "both",
+          },
           { id: "armorHint", label: "防御结算", type: "text", computed: true },
           {
             id: "customCategory",
             label: "自定 · 护甲类别",
             type: "choice",
             edit: "both",
-            options: Object.entries(categories).map(([value, label]) => ({ value, label })),
+            options: Object.entries(categories).map(([value, label]) => ({
+              value,
+              label,
+            })),
           },
-          { ...integer("customAc", "自定 · 基础 AC", 0, 100, 10), edit: "both" },
-          { ...pound, id: "customArmorLb", label: "自定 · 护甲重量（磅）", edit: "both" },
+          {
+            ...integer("customAc", "自定 · 基础 AC", 0, 100, 10),
+            edit: "both",
+          },
+          {
+            ...pound,
+            id: "customArmorLb",
+            label: "自定 · 护甲重量（磅）",
+            edit: "both",
+          },
         ],
       },
       {
@@ -446,8 +537,20 @@ export function gear(edition: Edition): Part {
         label: "武器与攻击",
         hint: `主手用快速攻击；其余武器加行后保存，逐行掷骰。按角色勾选熟练${modern ? "及已选精通（只提示）" : ""}；灵巧默认取力量、敏捷较高者。先攻击，命中后再掷伤害，重击请勾选。优劣势、弹药、额外骰与目标状态另行结算。`,
         fields: [
-          { id: "mainWeapon", label: "主手武器", type: "choice", options, edit: "both" },
-          { id: "mainProficient", label: "主手熟练", type: "boolean", default: true, edit: "both" },
+          {
+            id: "mainWeapon",
+            label: "主手武器",
+            type: "choice",
+            options,
+            edit: "both",
+          },
+          {
+            id: "mainProficient",
+            label: "主手熟练",
+            type: "boolean",
+            default: true,
+            edit: "both",
+          },
           ...(modern
             ? [
                 {
@@ -459,8 +562,16 @@ export function gear(edition: Edition): Part {
                 } as const,
               ]
             : []),
-          { id: "mainTwoHands", label: "主手两用武器双手持握", type: "boolean", edit: "both" },
-          { ...integer("mainMagic", "主手强化（命中和伤害）", -10, 10), edit: "both" },
+          {
+            id: "mainTwoHands",
+            label: "主手两用武器双手持握",
+            type: "boolean",
+            edit: "both",
+          },
+          {
+            ...integer("mainMagic", "主手强化（命中和伤害）", -10, 10),
+            edit: "both",
+          },
           { id: "mainAttack", label: "主手结算", type: "text", computed: true },
           {
             id: "weapons",
@@ -475,24 +586,50 @@ export function gear(edition: Edition): Part {
                 type: "choice",
                 options: [...options, { value: "custom", label: "自定武器" }],
               },
-              { id: "name", label: "别名（可留空）", type: "text", maxLength: 40 },
+              {
+                id: "name",
+                label: "别名（可留空）",
+                type: "text",
+                maxLength: 40,
+              },
               {
                 id: "ability",
                 label: "使用属性",
                 type: "choice",
                 options: [
                   { value: "auto", label: "自动（自定默认力量）" },
-                  ...abilities.map((value) => ({ value, label: labels[value] })),
+                  ...abilities.map((value) => ({
+                    value,
+                    label: labels[value],
+                  })),
                 ],
               },
-              { id: "proficient", label: "熟练", type: "boolean", default: true },
-              ...(modern ? [{ id: "mastered", label: "已选精通", type: "boolean" } as const] : []),
+              {
+                id: "proficient",
+                label: "熟练",
+                type: "boolean",
+                default: true,
+              },
+              ...(modern
+                ? [
+                    {
+                      id: "mastered",
+                      label: "已选精通",
+                      type: "boolean",
+                    } as const,
+                  ]
+                : []),
               { id: "twoHands", label: "两用武器双手持握", type: "boolean" },
               integer("hitBonus", "命中调整", -50, 50),
               integer("damageBonus", "伤害调整", -50, 50),
               integer("dice", "自定 · 骰数", 1, 50, 1),
               integer("die", "自定 · 骰面", 2, 1000, 6),
-              { id: "damageType", label: "自定 · 伤害类型", type: "text", maxLength: 20 },
+              {
+                id: "damageType",
+                label: "自定 · 伤害类型",
+                type: "text",
+                maxLength: 20,
+              },
               { ...pound, label: "自定 · 重量（磅）" },
             ],
           },
@@ -514,16 +651,36 @@ export function gear(edition: Edition): Part {
               integer("quantity", "数量", 0, coinLimit, 1),
               pound,
               { id: "attuned", label: "已同调", type: "boolean" },
-              { id: "note", label: "用途、充能或持有位置", type: "text", maxLength: 200 },
+              {
+                id: "note",
+                label: "用途、充能或持有位置",
+                type: "text",
+                maxLength: 200,
+              },
             ],
           },
           ...coins.map(({ id, label }) => ({
             ...integer(id, label, 0, coinLimit),
             edit: "both" as const,
           })),
-          { id: "goldValue", label: "合计（金币）", type: "number", computed: true },
-          { id: "carried", label: "当前负重（磅）", type: "number", computed: true },
-          { id: "capacity", label: "承载上限（磅）", type: "number", computed: true },
+          {
+            id: "goldValue",
+            label: "合计（金币）",
+            type: "number",
+            computed: true,
+          },
+          {
+            id: "carried",
+            label: "当前负重（磅）",
+            type: "number",
+            computed: true,
+          },
+          {
+            id: "capacity",
+            label: "承载上限（磅）",
+            type: "number",
+            computed: true,
+          },
           {
             id: "carryOverride",
             label: "自定承载（磅，0 按力量和体型）",
@@ -544,10 +701,34 @@ export function gear(edition: Edition): Part {
         run: "both",
         params: attackParams,
       },
-      { id: "quickDamage", label: "主手伤害", group: "arsenal", run: "both", params: damageParams },
-      { id: "weaponAttack", label: "武器攻击", list: "weapons", run: "both", params: attackParams },
-      { id: "weaponDamage", label: "武器伤害", list: "weapons", run: "both", params: damageParams },
-      { id: "useItem", label: "消耗物品", list: "inventory", run: "both", params: [quantity] },
+      {
+        id: "quickDamage",
+        label: "主手伤害",
+        group: "arsenal",
+        run: "both",
+        params: damageParams,
+      },
+      {
+        id: "weaponAttack",
+        label: "武器攻击",
+        list: "weapons",
+        run: "both",
+        params: attackParams,
+      },
+      {
+        id: "weaponDamage",
+        label: "武器伤害",
+        list: "weapons",
+        run: "both",
+        params: damageParams,
+      },
+      {
+        id: "useItem",
+        label: "消耗物品",
+        list: "inventory",
+        run: "both",
+        params: [quantity],
+      },
       {
         id: "pay",
         label: "支付钱币",
@@ -562,7 +743,11 @@ export function gear(edition: Edition): Part {
             options: coins.map(({ id, label }) => ({ value: id, label })),
           },
           quantity,
-          { id: "exchange", label: "面额不足时允许余款按大面额重整", type: "boolean" },
+          {
+            id: "exchange",
+            label: "面额不足时允许余款按大面额重整",
+            type: "boolean",
+          },
         ],
       },
     ],

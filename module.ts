@@ -1,30 +1,30 @@
+import { encounters } from "./encounters.js";
+import { contract, moduleId } from "./encounter-api.js";
 import { defineModule } from "@agencyos/module-sdk";
 import type { ModuleContext, SheetKind, TacticalSource } from "@agencyos/module-sdk";
 import { checks } from "./checks.js";
-import { classes } from "./classes.js";
+import { classes, classLevel } from "./classes.js";
 import { fail, pb, rows, type Edition, type Part, type Values } from "./core.js";
 import { armorWeight, gear } from "./gear.js";
 import { magic } from "./magic.js";
 import { origin, speed } from "./origin.js";
 import { immobilized, vitality } from "./vitality.js";
 
-type Instance = Pick<ModuleContext, "sheets" | "tactical" | "chat">;
+type Instance = Pick<ModuleContext, "sheets" | "tactical" | "chat"> & {
+  combat: Awaited<ReturnType<typeof encounters>>;
+};
 
 function walking(v: Values, edition: Edition, hp: number) {
   if (hp <= 0 || immobilized(v, edition)) return 0;
-  const level = Number(v.level);
+  const monk = classLevel(v, "monk");
   let feet = speed(v, edition);
   const armor = armorWeight(v);
   if (Number(v.speedOverride) < 0) {
-    if (v.classId === "monk" && armor === "none" && !v.shield && level >= 2) {
-      feet += 10 + Math.floor((level - 2) / 4) * 5;
+    if (armor === "none" && !v.shield && monk >= 2) {
+      feet += 10 + Math.floor((monk - 2) / 4) * 5;
     }
-    if (
-      armor !== "heavy" &&
-      ((v.classId === "barbarian" && level >= 5) ||
-        (edition === "2024" && v.classId === "ranger" && level >= 6))
-    )
-      feet += 10;
+    if (armor !== "heavy" && classLevel(v, "barbarian") >= 5) feet += 10;
+    if (armor !== "heavy" && edition === "2024" && classLevel(v, "ranger") >= 6) feet += 10;
   }
   const exhaustion = Number(v.exhaustion);
   if (exhaustion >= 6) return 0;
@@ -34,14 +34,21 @@ function walking(v: Values, edition: Edition, hp: number) {
 
 // No public action accepts a sheet ID. The SDK authorizes one seat and fences its updates.
 function encounter(edition: Edition): Part {
-  const costs = { spentAction: "动作", spentBonus: "附赠动作", spentReaction: "反应" };
-  const choices = Object.entries(costs).map(([value, label]) => ({ value, label }));
+  const costs = {
+    spentAction: "动作",
+    spentBonus: "附赠动作",
+    spentReaction: "反应",
+  };
+  const choices = Object.entries(costs).map(([value, label]) => ({
+    value,
+    label,
+  }));
   return {
     groups: [
       {
         id: "turn",
         label: "先攻与回合",
-        hint: "掷先攻后由主持在沙盘排顺序。新回合重置本卡的标记；攻击、施法不会自动消耗动作，以便处理额外攻击与反应。",
+        hint: "遭遇面板自动排序和刷新回合标记。手动战斗时，攻击、施法不会自动消耗动作，以便处理额外攻击与反应。",
         fields: [
           {
             id: "initiativeRoll",
@@ -93,7 +100,12 @@ function encounter(edition: Edition): Part {
         run: "both",
         params: [
           { id: "cost", type: "choice", label: "消耗", options: choices },
-          { id: "description", type: "text", label: "公开说明（可选）", maxLength: 120 },
+          {
+            id: "description",
+            type: "text",
+            label: "公开说明（可选）",
+            maxLength: 120,
+          },
         ],
       },
       {
@@ -102,14 +114,25 @@ function encounter(edition: Edition): Part {
         group: "turn",
         run: "host",
         hint: "向当前频道公开裁定，不改变其他角色的数值。",
-        params: [{ id: "decision", type: "text", label: "公开裁定内容", maxLength: 500 }],
+        params: [
+          {
+            id: "decision",
+            type: "text",
+            label: "公开裁定内容",
+            maxLength: 500,
+          },
+        ],
       },
     ],
     compute: () => ({}),
     async run({ action, sheet, params }) {
       if (action === "beginTurn")
         return {
-          patch: { spentAction: false, spentBonus: false, spentReaction: false },
+          patch: {
+            spentAction: false,
+            spentBonus: false,
+            spentReaction: false,
+          },
           message: `开始回合（${edition}），刷新动作、附赠动作和反应。`,
         };
       if (action === "ruling") {
@@ -190,7 +213,12 @@ function rules(edition: Edition) {
         hint: "空白桌卡默认是 1 级剑盾战士。依次选择出身、职业，分配最终属性和熟练，调整护甲、武器与法术，保存后查看推导值。变更职业不会清除装备或已消耗资源，请自行复核。",
         fields: [
           { id: "summary", label: "战斗速览", type: "text", computed: true },
-          { id: "proficiencyBonus", label: "熟练加值", type: "integer", computed: true },
+          {
+            id: "proficiencyBonus",
+            label: "熟练加值",
+            type: "integer",
+            computed: true,
+          },
           {
             id: "walkFeet",
             label: "当前步速（英尺）",
@@ -222,8 +250,8 @@ function rules(edition: Edition) {
   };
 }
 
-export function fifth() {
-  const id = "fifth";
+export function dnd5e() {
+  const id = moduleId;
   const editions = [rules("2024"), rules("2014")];
   function forKind(kind: string) {
     const book = editions.find((entry) => entry.kind.id === kind);
@@ -233,15 +261,19 @@ export function fifth() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.0.0",
+    version: "1.3.0",
+    contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],
     capabilities: [
       id,
+      `${id}.encounter-v1`,
       `${id}.scenario-studio-v1`,
       `${id}.pixel-dungeon-v1`,
       `${id}.nc-sa-v1`,
       `${id}.dnd-card-web-v1`,
+      `${id}.dnd-card-create-v1`,
+      `${id}.multiclass-v1`,
     ],
     card: { material: "pixel", accent: "#B97728" },
     tables: {
@@ -252,11 +284,11 @@ export function fifth() {
         async started(instance, table) {
           await instance.chat.system(
             table.id,
-            `远征开始 · ${table.ruleSet}。请在角色卡上检定、攻击与施法；主持决定目标、抗性和例外效果。`,
+            `远征开始 · ${table.ruleSet}。主持描述环境 → 玩家自由宣言 → 主持直接裁定或请玩家检定，再描述结果。遭遇战由主持开启。`,
           );
         },
       },
-      features: { tacticalMap: true },
+      features: { autoCombat: true, tacticalMap: true },
       tactical: {
         turns: ["ordered", "shared"],
         downVision: "none",
@@ -276,18 +308,23 @@ export function fifth() {
       async run(instance, call) {
         const book = forKind(call.sheet.kind);
         if (call.table.ruleSet !== book.edition) fail("卡与本桌的规则版不一致。");
+        await instance.combat.guard(call);
         const handler = book.handlers.get(call.action);
         if (!handler) fail("找不到该动作，请刷新角色卡。");
         const { patch, message } = await handler(call);
         if (patch && Object.keys(patch).length) {
-          await instance.sheets.update(call.sheet.id, patch, { version: call.sheet.version });
+          await instance.sheets.update(call.sheet.id, patch, {
+            version: call.sheet.version,
+          });
           instance.tactical?.invalidate(call.table.id);
+          await instance.combat.changed(call.table);
         }
         await call.say(`${call.sheet.name} · ${message}`);
       },
     },
-    async register({ sheets, tactical, chat }) {
-      return { sheets, tactical, chat };
+    async register(ctx) {
+      const { sheets, tactical, chat } = ctx;
+      return { sheets, tactical, chat, combat: await encounters(ctx) };
     },
   });
 }

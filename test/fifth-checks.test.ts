@@ -135,7 +135,7 @@ test("2024: initiative writes the adjusted, possibly negative total for turn ord
 test("2024: Heroic Inspiration is awarded by the host, never stacked, and rerolls only one chosen die", async () => {
   const { part, run, values } = character("2024");
   assert.equal(part.actions.find((a) => a.id === "grantInspiration")?.run, "host");
-  await assert.rejects(run("spendInspiration"), { status: 409, code: "FIFTH_RULE" });
+  await assert.rejects(run("spendInspiration"), { status: 409, code: "DND5E_RULE" });
   await run("grantInspiration");
   await assert.rejects(run("grantInspiration"), /不能叠加/);
   await run("rollSave", {}, [12]);

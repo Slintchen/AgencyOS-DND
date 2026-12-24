@@ -1,5 +1,5 @@
 import type { SheetActionCall, SheetChoiceField, SheetNumberField } from "@agencyos/module-sdk";
-import { hitDie, maxHp, restoreFeatures } from "./classes.js";
+import { classLevel, classLevels, hitDie, maxHp, restoreFeatures } from "./classes.js";
 import {
   d20,
   fail,
@@ -35,7 +35,10 @@ const kind: SheetChoiceField = {
   id: "kind",
   label: "状态",
   type: "choice",
-  options: Object.entries(conditions).map(([value, label]) => ({ value, label })),
+  options: Object.entries(conditions).map(([value, label]) => ({
+    value,
+    label,
+  })),
 };
 const notes = {
   id: "notes",
@@ -74,7 +77,12 @@ const dice: SheetNumberField = {
   max: 20,
 };
 const clearSaves = { deathSuccesses: 0, deathFailures: 0, stable: false };
-const death = { dead: true, concentration: "", stable: false, knockedOut: false };
+const death = {
+  dead: true,
+  concentration: "",
+  stable: false,
+  knockedOut: false,
+};
 
 function limit(v: Values, edition: Edition, exhaustion: number) {
   const base = maxHp(v, edition);
@@ -92,6 +100,11 @@ function health(v: Values, edition: Edition) {
   return { hpMax, hp, dead, stable, incapacitated, diceLeft };
 }
 
+export function impact(v: Values, edition: Edition, amount: number, critical: boolean) {
+  return takeDamage(v, { amount, critical }, health(v, edition), edition).patch;
+}
+
+export { health };
 type Health = ReturnType<typeof health>;
 
 function takeDamage(v: Values, params: Values, h: Health, edition: Edition) {
@@ -106,27 +119,48 @@ function takeDamage(v: Values, params: Values, h: Health, edition: Edition) {
   const loss = damage - absorbed;
   const prefix = `受伤 ${damage}（原值 ${amount}，临时生命抵扣 ${absorbed}）`;
   if (!damage) return { message: `${prefix}，生命不变。` };
-  const patch = { tempHp: Number(v.tempHp) - absorbed, damage: h.hpMax - Math.max(0, h.hp - loss) };
+  const patch = {
+    tempHp: Number(v.tempHp) - absorbed,
+    damage: h.hpMax - Math.max(0, h.hp - loss),
+  };
   if (h.hp > loss) {
     const dc = Math.min(edition === "2024" ? 30 : Infinity, Math.max(10, Math.floor(damage / 2)));
     const check = v.concentration ? ` 请作专注豁免 DC ${dc}。` : "";
-    return { patch, message: `${prefix}，生命 ${h.hp - loss}/${h.hpMax}。${check}` };
+    return {
+      patch,
+      message: `${prefix}，生命 ${h.hp - loss}/${h.hpMax}。${check}`,
+    };
   }
   if (h.hp > 0 && params.knockout) {
     if (edition === "2014")
       return {
-        patch: { ...patch, ...clearSaves, stable: true, knockedOut: true, concentration: "" },
+        patch: {
+          ...patch,
+          ...clearSaves,
+          stable: true,
+          knockedOut: true,
+          concentration: "",
+        },
         message: `${prefix}，近战击昏，零血稳定，专注结束。`,
       };
     return {
-      patch: { ...patch, ...clearSaves, damage: h.hpMax - 1, knockedOut: true, concentration: "" },
+      patch: {
+        ...patch,
+        ...clearSaves,
+        damage: h.hpMax - 1,
+        knockedOut: true,
+        concentration: "",
+      },
       message: `${prefix}，近战击昏，保留 1 点生命，专注结束；开始短休。`,
     };
   }
   const down = { ...patch, concentration: "", knockedOut: false };
   if (loss - h.hp >= h.hpMax || v.diesAtZero) {
     const reason = v.diesAtZero ? "零血即死" : "溢出伤害达到生命上限";
-    return { patch: { ...down, ...clearSaves, ...death }, message: `${prefix}，${reason}，死亡。` };
+    return {
+      patch: { ...down, ...clearSaves, ...death },
+      message: `${prefix}，${reason}，死亡。`,
+    };
   }
   if (h.hp)
     return {
@@ -170,9 +204,28 @@ async function deathSave(call: SheetActionCall, h: Health, edition: Edition) {
       message: `${text}，累计三次成功，已稳定；若未获治疗，1d4 小时后恢复 1 点。`,
     };
   return {
-    patch: { ...patch, deathSuccesses, deathFailures, ...(deathFailures === 3 ? death : {}) },
+    patch: {
+      ...patch,
+      deathSuccesses,
+      deathFailures,
+      ...(deathFailures === 3 ? death : {}),
+    },
     message: `${text}，${roll.natural === 1 ? "自然 1 记两败" : success ? "成功" : "失败"}（成功 ${deathSuccesses}、失败 ${deathFailures}）${deathFailures === 3 ? "，死亡" : ""}。`,
   };
+}
+
+// Keep the original spent counter on old and multiclass cards. It indexes a
+// deterministic sequence, so additional dice never reuse an earlier hit die.
+function remainingDice(v: Values, count = 20) {
+  const dice = classLevels(v).flatMap(({ level, die }) => Array<number>(level).fill(die));
+  const spent = Number(v.hitDiceSpent ?? 0);
+  const groups: { count: number; die: number }[] = [];
+  for (const die of dice.slice(spent, spent + count)) {
+    const last = groups.at(-1);
+    if (last?.die === die) last.count++;
+    else groups.push({ count: 1, die });
+  }
+  return groups.map(({ count, die }) => `${count}d${die}`);
 }
 
 async function rest(call: SheetActionCall, h: Health, edition: Edition) {
@@ -211,22 +264,25 @@ async function rest(call: SheetActionCall, h: Health, edition: Edition) {
   // Additional dice are part of the same rest, not an opportunity to refresh features again.
   const finish = call.action === "shortRest";
   const patch = finish
-    ? { ...restoreFeatures(v, "short", edition), ...restoreMagic(v, "short", edition) }
+    ? {
+        ...restoreFeatures(v, "short", edition),
+        ...restoreMagic(v, "short", edition),
+      }
     : {};
   const tireless =
-    finish &&
-    edition === "2024" &&
-    v.classId === "ranger" &&
-    Number(v.level) >= 10 &&
-    Number(v.exhaustion) > 0;
+    finish && edition === "2024" && classLevel(v, "ranger") >= 10 && Number(v.exhaustion) > 0;
   if (tireless) patch.exhaustion = Number(v.exhaustion) - 1;
   const prefix = finish
     ? `短休完成，已结算短休资源${tireless ? "，力竭减一级" : ""}`
     : "本次短休追加生命骰";
   if (!count) return { patch, message: `${prefix}。` };
-  const expression = `${count}d${hitDie(v)}`;
-  const roll = await call.roll(expression, { purpose: "短休 · 生命骰" });
-  const faces = count === 1 ? [roll.total] : roll.terms[0].faces;
+  const expressions = remainingDice(v, count);
+  const faces: number[] = [];
+  for (const expression of expressions) {
+    const roll = await call.roll(expression, { purpose: "短休 · 生命骰" });
+    if (expression.startsWith("1d")) faces.push(roll.total);
+    else faces.push(...roll.terms[0].faces);
+  }
   const con = mod(v, "con");
   const gain = faces.reduce(
     (sum, face) => sum + Math.max(edition === "2024" ? 1 : 0, face + con),
@@ -240,7 +296,7 @@ async function rest(call: SheetActionCall, h: Health, edition: Edition) {
       damage: h.hpMax - hp,
       ...(hp > h.hp ? { ...clearSaves, knockedOut: false } : {}),
     },
-    message: `${prefix}，${expression}［${faces.join("、")}］每骰体质 ${signed(con)}，恢复 ${hp - h.hp} 点，生命 ${hp}/${h.hpMax}。`,
+    message: `${prefix}，${expressions.join(" + ")}［${faces.join("、")}］每骰体质 ${signed(con)}，恢复 ${hp - h.hp} 点，生命 ${hp}/${h.hpMax}。`,
   };
 }
 
@@ -262,9 +318,28 @@ export function vitality(edition: Edition): Part {
           { id: "hp", label: "当前生命", type: "integer", computed: true },
           { id: "hpMax", label: "生命上限", type: "integer", computed: true },
           { id: "lifeStatus", label: "生命状态", type: "text", computed: true },
-          { id: "damage", label: "已损生命", type: "integer", edit: "both", min: 0, max: 99999 },
-          { id: "tempHp", label: "临时生命", type: "integer", edit: "both", min: 0, max: 99999 },
-          { id: "knockedOut", label: "近战击昏中", type: "boolean", edit: "both" },
+          {
+            id: "damage",
+            label: "已损生命",
+            type: "integer",
+            edit: "both",
+            min: 0,
+            max: 99999,
+          },
+          {
+            id: "tempHp",
+            label: "临时生命",
+            type: "integer",
+            edit: "both",
+            min: 0,
+            max: 99999,
+          },
+          {
+            id: "knockedOut",
+            label: "近战击昏中",
+            type: "boolean",
+            edit: "both",
+          },
         ],
       },
       {
@@ -290,7 +365,12 @@ export function vitality(edition: Edition): Part {
           },
           { id: "stable", label: "已稳定", type: "boolean", edit: "both" },
           { id: "dead", label: "已死亡", type: "boolean", edit: "both" },
-          { id: "diesAtZero", label: "零血即死（普通怪物可选）", type: "boolean", edit: "both" },
+          {
+            id: "diesAtZero",
+            label: "零血即死（普通怪物可选）",
+            type: "boolean",
+            edit: "both",
+          },
         ],
       },
       {
@@ -298,8 +378,20 @@ export function vitality(edition: Edition): Part {
         label: "状态与力竭",
         hint: `每个来源各记一行，到期逐条移除。用施加状态可同步结束失能者的专注。零血昏迷、近战击昏不用另加。优势、劣势及其他效果由主持裁定。${exhaustionHint}`,
         fields: [
-          { id: "incapacitated", label: "当前失能", type: "boolean", computed: true },
-          { id: "exhaustion", label: "力竭等级", type: "integer", edit: "both", min: 0, max: 6 },
+          {
+            id: "incapacitated",
+            label: "当前失能",
+            type: "boolean",
+            computed: true,
+          },
+          {
+            id: "exhaustion",
+            label: "力竭等级",
+            type: "integer",
+            edit: "both",
+            min: 0,
+            max: 6,
+          },
           {
             id: "conditions",
             label: "附加状态",
@@ -313,9 +405,14 @@ export function vitality(edition: Edition): Part {
       {
         id: "rest",
         label: "生命骰与休息",
-        hint: `确认休息有效后再结算。短休 1 小时，可先花 0 或 1 枚，再按需追加；长休至少 8 小时。${restHint}临时调整与限时状态请手动核对。`,
+        hint: `确认休息有效后再结算。短休 1 小时，可先花 0 或 1 枚，再按需追加。兼职生命骰按主职到副职列表顺序消耗，逆序恢复；其他顺序请另掷并手调已用数和生命。长休至少 8 小时。${restHint}临时调整与限时状态请手动核对。`,
         fields: [
-          { id: "hitDiceLeft", label: "可用生命骰", type: "text", computed: true },
+          {
+            id: "hitDiceLeft",
+            label: "可用生命骰",
+            type: "text",
+            computed: true,
+          },
           {
             id: "hitDiceSpent",
             label: "已用生命骰",
@@ -347,17 +444,34 @@ export function vitality(edition: Edition): Part {
               { value: "immune", label: "免疫" },
             ],
           },
-          { id: "critical", type: "boolean", label: "重击（已计入点数；零血时记两败）" },
+          {
+            id: "critical",
+            type: "boolean",
+            label: "重击（已计入点数；零血时记两败）",
+          },
           { id: "knockout", type: "boolean", label: "近战改为击昏" },
         ],
       },
-      { id: "heal", label: "治疗", group: "health", run: "both", params: [amount] },
+      {
+        id: "heal",
+        label: "治疗",
+        group: "health",
+        run: "both",
+        params: [amount],
+      },
       {
         id: "grantTempHp",
         label: "获得临时生命",
         group: "health",
         run: "both",
-        params: [amount, { id: "replace", type: "boolean", label: "即使更低也替换（默认取高）" }],
+        params: [
+          amount,
+          {
+            id: "replace",
+            type: "boolean",
+            label: "即使更低也替换（默认取高）",
+          },
+        ],
       },
       ...(modern
         ? [
@@ -375,7 +489,16 @@ export function vitality(edition: Edition): Part {
         label: "死亡豁免",
         group: "dying",
         run: "both",
-        params: [mode, { id: "bonus", label: "额外修正", type: "integer", min: -30, max: 30 }],
+        params: [
+          mode,
+          {
+            id: "bonus",
+            label: "额外修正",
+            type: "integer",
+            min: -30,
+            max: 30,
+          },
+        ],
       },
       { id: "stabilize", label: "标记稳定", group: "dying", run: "both" },
       {
@@ -392,9 +515,20 @@ export function vitality(edition: Edition): Part {
         run: "both",
         params: [kind, notes],
       },
-      { id: "removeCondition", label: "解除该状态", list: "conditions", run: "both" },
+      {
+        id: "removeCondition",
+        label: "解除该状态",
+        list: "conditions",
+        run: "both",
+      },
       { id: "gainExhaustion", label: "力竭 +1", group: "effects", run: "both" },
-      { id: "shortRest", label: "结算短休", group: "rest", run: "both", params: [dice] },
+      {
+        id: "shortRest",
+        label: "结算短休",
+        group: "rest",
+        run: "both",
+        params: [dice],
+      },
       {
         id: "spendHitDice",
         label: "同次短休追加生命骰",
@@ -409,7 +543,13 @@ export function vitality(edition: Edition): Part {
         run: "both",
         params: modern
           ? []
-          : [{ id: "underfed", label: "缺食物或饮水（不减力竭）", type: "boolean" }],
+          : [
+              {
+                id: "underfed",
+                label: "缺食物或饮水（不减力竭）",
+                type: "boolean",
+              },
+            ],
       },
     ],
     compute(v) {
@@ -430,7 +570,9 @@ export function vitality(edition: Edition): Part {
         hpMax,
         lifeStatus,
         incapacitated,
-        hitDiceLeft: `${diceLeft}d${hitDie(v)} / ${v.level} 枚`,
+        hitDiceLeft: rows(v, "multiclass").length
+          ? `${remainingDice(v).join(" + ") || "0"} / ${v.level} 枚`
+          : `${diceLeft}d${hitDie(v)} / ${v.level} 枚`,
       };
     },
     async run(call) {
@@ -476,11 +618,17 @@ export function vitality(edition: Edition): Part {
         }
         case "grantTempHp": {
           const tempHp = params.replace ? amount : Math.max(amount, Number(v.tempHp));
-          return { patch: { tempHp }, message: `临时生命现为 ${tempHp} 点，不与原值叠加。` };
+          return {
+            patch: { tempHp },
+            message: `临时生命现为 ${tempHp} 点，不与原值叠加。`,
+          };
         }
         case "firstAid":
           if (!v.knockedOut) fail("未被击昏；零血急救成功请用标记稳定。");
-          return { patch: { knockedOut: false }, message: "急救成功，解除击昏。" };
+          return {
+            patch: { knockedOut: false },
+            message: "急救成功，解除击昏。",
+          };
         case "deathSave":
           return deathSave(call, h, edition);
         case "stabilize":
@@ -504,7 +652,9 @@ export function vitality(edition: Edition): Part {
         case "removeCondition": {
           if (!item) fail("请指定要解除的状态。");
           return {
-            patch: { conditions: rows(v, "conditions").filter((r) => r.id !== item.id) },
+            patch: {
+              conditions: rows(v, "conditions").filter((r) => r.id !== item.id),
+            },
             message: `移除一项${conditions[String(item.kind)]}状态。`,
           };
         }
@@ -519,7 +669,10 @@ export function vitality(edition: Edition): Part {
             };
           }
           return exhaustion === 6
-            ? { patch: { ...death, damage: h.hpMax, exhaustion }, message: "力竭达六级，死亡。" }
+            ? {
+                patch: { ...death, damage: h.hpMax, exhaustion },
+                message: "力竭达六级，死亡。",
+              }
             : { patch: { exhaustion }, message: `力竭升至 ${exhaustion} 级。` };
         }
         case "spendHitDice":

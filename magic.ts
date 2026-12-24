@@ -5,6 +5,7 @@ import type {
   SheetScalarField,
 } from "@agencyos/module-sdk";
 import { inspirationRoll, saveBonus, useInspiration } from "./checks.js";
+import { classLevel, classLevels } from "./classes.js";
 import {
   abilities,
   d20,
@@ -61,13 +62,27 @@ const casting: Record<string, Ability> = {
 };
 const halfCaster = (job: string) => job === "ranger" || job === "paladin";
 
+function casters(v: Values, edition: Edition) {
+  return classLevels(v).filter(
+    ({ classId, level }) =>
+      casting[classId] && !(edition === "2014" && halfCaster(classId) && level === 1),
+  );
+}
+
 function pools(v: Values, edition: Edition) {
-  const job = String(v.classId);
-  const level = Number(v.level);
-  const half = edition === "2014" && level === 1 ? 0 : Math.ceil(level / 2);
-  const standard = halfCaster(job) ? half : job !== "warlock" && casting[job] ? level : 0;
+  // Pact Magic has its own pool. With just one Spellcasting class, use its
+  // normal table even on a multiclass card (e.g. 2014 paladin 3 / fighter 2).
+  const jobs = casters(v, edition).filter(({ classId }) => classId !== "warlock");
+  let full = 0,
+    half = 0;
+  for (const { classId, level } of jobs) {
+    if (halfCaster(classId)) half += level;
+    else full += level;
+  }
+  const round = edition === "2014" && jobs.length > 1 ? Math.floor : Math.ceil;
+  const standard = full + round(half / 2);
   const caster = Number(v.casterLevel) >= 0 ? Number(v.casterLevel) : standard;
-  const pact = Number(v.pactLevel) >= 0 ? Number(v.pactLevel) : job === "warlock" ? level : 0;
+  const pact = Number(v.pactLevel) >= 0 ? Number(v.pactLevel) : classLevel(v, "warlock");
   return {
     standard: slots[caster],
     pact,
@@ -79,9 +94,7 @@ function pools(v: Values, edition: Edition) {
 // The preparation reference is for the base class only. Count granted spells
 // separately, without hard caps that would block features or a DM ruling.
 const warlockSpells = [2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15];
-function classSpells(v: Values, edition: Edition) {
-  const job = String(v.classId);
-  const level = Number(v.level);
+function classSpells(v: Values, edition: Edition, job: string, level: number) {
   const index = level - 1;
   if (!casting[job]) return 0;
   if (job === "warlock") return warlockSpells[index];
@@ -102,18 +115,29 @@ function classSpells(v: Values, edition: Edition) {
   return [4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 16, 17, 17, 18, 18, 19, 20, 21, 22][index];
 }
 
-function profile(v: Values, ability: Ability | undefined, edition: Edition) {
-  const job = String(v.classId);
-  const level = Number(v.level);
+function spellCounts(v: Values, edition: Edition, job: string, level: number) {
   const base = job === "wizard" || job === "cleric" ? 3 : job === "sorcerer" ? 4 : 2;
   const cantrips =
     !casting[job] || halfCaster(job) ? 0 : base + Number(level >= 4) + Number(level >= 10);
   const known = edition === "2014" && ["bard", "ranger", "sorcerer", "warlock"].includes(job);
+  return { cantrips, kind: known ? "已知" : "已准备", count: classSpells(v, edition, job, level) };
+}
+
+function profile(v: Values, ability: Ability | undefined, edition: Edition) {
+  const label = ability ? labels[ability] : "无默认施法属性";
   const spells = rows(v, "spells").filter(
     (s) => s.prepared && s.source === "class" && String(s.name).trim(),
   );
   const zero = spells.filter((s) => s.level === 0).length;
-  return `${ability ? labels[ability] : "无默认施法属性"} · 职业戏法 ${zero}/${cantrips} · ${known ? "已知" : "已准备"} ${spells.length - zero}/${classSpells(v, edition)}（不含额外法术）`;
+  if (rows(v, "multiclass").length) {
+    const refs = casters(v, edition).map(({ classId, level, name }) => {
+      const { cantrips, kind, count } = spellCounts(v, edition, classId, level);
+      return `${name} ${level}级（${labels[casting[classId]]}）戏法 ${cantrips}，${kind} ${count}`;
+    });
+    return `${label} · 已登记职业戏法 ${zero}，法术 ${spells.length - zero} · ${refs.join("；") || "无基础施法职业"}`;
+  }
+  const { cantrips, kind, count } = spellCounts(v, edition, String(v.classId), classLevel(v));
+  return `${label} · 职业戏法 ${zero}/${cantrips} · ${kind} ${spells.length - zero}/${count}（不含额外法术）`;
 }
 
 function bonuses(v: Values, ability: Ability | undefined) {
@@ -124,9 +148,11 @@ function bonuses(v: Values, ability: Ability | undefined) {
   };
 }
 
-function abilityOf(v: Values, row?: Values) {
+function abilityOf(v: Values, edition: Edition, row?: Values) {
   if (row && row.ability !== "auto") return row.ability as Ability;
-  return v.spellAbility === "auto" ? casting[String(v.classId)] : (v.spellAbility as Ability);
+  if (v.spellAbility !== "auto") return v.spellAbility as Ability;
+  if (row?.source === "arcanum") return casting.warlock;
+  return casting[casters(v, edition)[0]?.classId ?? String(v.classId)];
 }
 
 const spent = (v: Values, rank: number) => Number(v[`slotUsed${rank}`]);
@@ -162,7 +188,8 @@ export function restoreMagic(
 }
 
 function recover(v: Values, params: Values, edition: Edition) {
-  if (v.classId !== "wizard" || v.arcaneRecoveryUsed)
+  const wizard = classLevel(v, "wizard");
+  if (!wizard || v.arcaneRecoveryUsed)
     fail("仅法师可在短休结束时使用一次奥术回想，请确认职业和剩余次数。");
   const patch: Record<string, unknown> = { arcaneRecoveryUsed: true };
   let total = 0;
@@ -174,7 +201,7 @@ function recover(v: Values, params: Values, edition: Edition) {
     total += n * rank;
     patch[`slotUsed${rank}`] = spent(v, rank) - n;
   }
-  const max = Math.ceil(Number(v.level) / 2);
+  const max = Math.ceil(wizard / 2);
   if (!total || total > max) fail(`请选择要恢复的法术位，合计不超过 ${max} 环。`);
   return {
     patch,
@@ -378,7 +405,7 @@ function cost(v: Values, spell: Values, params: Values, edition: Edition) {
   const ritual = method === "ritual";
   if (selected && (method !== "auto" || !base || spell.source === "arcanum"))
     fail("只有消耗普通法术位时才指定环阶。");
-  if (!spell.prepared && !(ritual && spell.source === "class" && v.classId === "wizard"))
+  if (!spell.prepared && !(ritual && spell.source === "class" && classLevel(v, "wizard") > 0))
     fail("此法术尚未准备或不可用。");
   if (spell.source === "arcanum") {
     if (method !== "auto" || base < 6 || pact < 2 * base - 1 || v[arcaneKey(base)])
@@ -390,7 +417,7 @@ function cost(v: Values, spell: Values, params: Values, edition: Edition) {
     if (
       edition === "2014" &&
       spell.source === "class" &&
-      !["bard", "cleric", "druid", "wizard"].includes(String(v.classId))
+      !["bard", "cleric", "druid", "wizard"].some((id) => classLevel(v, id) > 0)
     )
       fail("该职业默认不具备仪式施法；若另有特性，请按额外来源记录。");
     return { label: `${base} 环仪式 · 另需 10 分钟`, rank: base, patch: {} };
@@ -428,7 +455,7 @@ async function cast(call: SheetActionCall, edition: Edition) {
   if (!spell || !String(spell.name).trim()) fail("请选择具名法术。");
   if (computed.incapacitated) fail("失能期间不能施法。");
   const { label, rank, patch } = cost(v, spell, params, edition);
-  const ability = abilityOf(v, spell);
+  const ability = abilityOf(v, edition, spell);
   if (!ability) fail("请为此法术或角色指定施法属性。");
   const { spellAttack, spellDC } = bonuses(v, ability);
   const details = [`施放「${spell.name}」· ${label}`];
@@ -494,9 +521,15 @@ export function magic(edition: Edition): Part {
       {
         id: "spellcasting",
         label: "施法与专注",
-        hint: "先核对职业施法属性与准备数。兼职、子职业、特殊来源可自行覆盖；施法资格、时间、材料、目标与效果由主持裁定。受伤后按提示进行专注豁免。",
+        hint: "施法属性默认按主职、副职顺序取首个施法职业。各职业分别核对准备数与可学环阶，不同施法属性请在法术行指定。子职与特殊来源可手动覆盖，施法资格及效果由主持裁定。受伤后按提示进行专注豁免。",
         fields: [
-          { id: "spellProfile", type: "text", computed: true, label: "施法属性与单职业参考" },
+          {
+            id: "spellProfile",
+            type: "text",
+            computed: true,
+            label: "施法属性与各职业参考",
+            maxLength: 500,
+          },
           {
             id: "spellAbility",
             type: "choice",
@@ -549,7 +582,7 @@ export function magic(edition: Edition): Part {
       {
         id: "spellSlots",
         label: "法术位与契约",
-        hint: "总量随职业和等级；记录的是已用数量。普通位和秘奥长休恢复，契约位短休也恢复。覆盖等级填 -1 跟随职业，0 关闭，1–20 指定。",
+        hint: "普通位自动合并各基础施法职业，契约位单列。奥法骑士、诡术师等子职请手填合计等效等级。记录的是已用数量。普通位和秘奥长休恢复，契约位短休也恢复。覆盖等级填 -1 跟随职业，0 关闭，1–20 指定。",
         fields: [
           { id: "slotSummary", type: "text", label: "剩余 / 上限", computed: true, maxLength: 300 },
           {
@@ -663,7 +696,7 @@ export function magic(edition: Edition): Part {
       },
     ],
     compute(v) {
-      const ability = abilityOf(v);
+      const ability = abilityOf(v, edition);
       return {
         spellProfile: profile(v, ability, edition),
         slotSummary: summary(v, edition),

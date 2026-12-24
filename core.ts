@@ -34,7 +34,7 @@ export function rows(v: Values, id: string): Record<string, unknown>[] {
   return (v[id] ?? []) as Record<string, unknown>[];
 }
 export function fail(message: string): never {
-  throw new ApiError(409, "FIFTH_RULE", message);
+  throw new ApiError(409, "DND5E_RULE", message);
 }
 
 export const mode: SheetChoiceField = {

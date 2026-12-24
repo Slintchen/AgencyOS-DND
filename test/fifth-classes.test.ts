@@ -6,7 +6,7 @@ import { abilities, defaults, type Edition, type Values } from "../core.js";
 
 const modern = classes("2024");
 const base = { ...defaults(modern), con: 13, cha: 16, wis: 18 };
-const ruleError = { status: 409, code: "FIFTH_RULE" };
+const ruleError = { status: 409, code: "DND5E_RULE" };
 function run(
   action: string,
   values: Values,
