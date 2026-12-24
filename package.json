@@ -1,0 +1,26 @@
+{
+  "name": "agencyos-dnd",
+  "version": "1.0.0",
+  "description": "Unofficial fifth edition module for AgencyOS · 2024 and 2014",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node package.mjs",
+    "build:card": "node card.mjs",
+    "card": "node upstream/node_modules/vite/bin/vite.js preview dist/dnd-card --outDir . --host 127.0.0.1 --port 5183 --strictPort",
+    "typecheck": "node check.mjs types",
+    "test": "node check.mjs unit",
+    "test:integration": "node check.mjs integration"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

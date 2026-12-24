@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "id": "fifth",
+  "name": "D&D · 远征手册",
+  "version": "1.0.0",
+  "sdk": "0.3.7",
+  "entry": "index.mjs"
+}
