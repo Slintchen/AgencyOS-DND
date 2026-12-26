@@ -12,6 +12,8 @@ test("monster notes are private by default and do not add an executable action",
   const part = monster();
   assert.deepEqual(defaults(part), {
     monsterNpc: false,
+    monsterTemplateId: "",
+    monsterRecharge: [],
     monsterSource: "",
     monsterCr: "",
     monsterSenses: "",

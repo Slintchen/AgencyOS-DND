@@ -19,6 +19,7 @@ if (
 const paths = {
   "@agencyos/module-sdk": [resolve(server, "sdk/index.ts")],
   "@host/app": [resolve(server, "app.ts")],
+  "@host/sheets": [resolve(server, "sdk/sheets.ts")],
 };
 const compilerOptions = {
   target: "ES2022",

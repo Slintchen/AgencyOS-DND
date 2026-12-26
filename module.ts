@@ -1,7 +1,7 @@
 import { encounters } from "./encounters.js";
 import { contract, moduleId } from "./encounter-api.js";
 import { defineModule, sdkVersion } from "@agencyos/module-sdk";
-import { monster } from "./monster.js";
+import { monster, registerMonsterTemplates } from "./monster.js";
 import { registerArchive } from "./private-card.js";
 import { registerLoot } from "./loot.js";
 import type {
@@ -287,7 +287,7 @@ export function dnd5e() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.6.0",
+    version: "1.7.0",
     contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],
@@ -295,6 +295,7 @@ export function dnd5e() {
       id,
       `${id}.encounter-v1`,
       `${id}.turn-actions-v1`,
+      `${id}.monster-templates-v1`,
       `${id}.loot-v1`,
       `${id}.scenario-studio-v1`,
       `${id}.pixel-dungeon-v1`,
@@ -359,6 +360,7 @@ export function dnd5e() {
     },
     async register(ctx) {
       const { sheets, tactical, chat } = ctx;
+      registerMonsterTemplates(sheets);
       registerArchive(ctx);
       await registerLoot(ctx);
       return { sheets, tactical, chat, combat: await encounters(ctx) };
