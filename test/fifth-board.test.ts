@@ -82,6 +82,7 @@ const start = {
 type Board = Awaited<ReturnType<NonNullable<ModuleContext["tactical"]>["board"]>>;
 type Snapshot = {
   version: number;
+  turn?: { actor: string; cardVersion: number; attack: boolean };
   board: boolean;
   paused: boolean;
   boardVersion?: number;
@@ -246,6 +247,27 @@ test("Only a matching player visibility snapshot can reveal an NPC on the board"
   sight.version = board.version;
   sight.ids = [pc];
   assert.doesNotMatch(JSON.stringify(await read("player")), /山猫|cefb54c4/);
+});
+
+test("A visible player can strike only a visible NPC on the current board", async () => {
+  const sight = { version: 4, ids: [pc] };
+  const { board, read, send, effects } = await room(async () => sight);
+  board.tokens[1].x = 3;
+  await send(start);
+  await send({ op: "next" });
+  const turn = (await read("player")).turn!;
+  assert.equal(turn.actor, pc);
+  const hit = {
+    op: "strike", actor: pc, target: npc,
+    cardVersion: turn.cardVersion, boardVersion: board.version,
+  };
+  const before = { ...effects };
+  await assert.rejects(send(hit, "player"), /可见/);
+  assert.deepEqual(effects, before);
+  sight.ids.push(npc);
+  const struck = await send(hit, "player");
+  assert.equal(struck.turn?.attack, false);
+  assert.equal(effects.rolls, before.rolls + 1);
 });
 
 test("Reject stale DM screens and a board changed after rolling, before saving any effects", async () => {

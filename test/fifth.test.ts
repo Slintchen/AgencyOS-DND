@@ -1,75 +1,159 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { ModuleContext } from "@agencyos/module-sdk";
 import dnd5e from "../index.js";
 import { buildApp } from "@host/app";
+
+async function expedition(t: TestContext) {
+  assert.equal(dnd5e.id, "dnd5e");
+  const dbName = `triangle_dnd5e_${randomUUID().replaceAll("-", "")}`;
+  // Observe the host capability independently of the module's responses.
+  let playerSight = false;
+  const { app, db } = await buildApp({
+    dbName,
+    mongoUri: process.env.TEST_MONGODB_URI!,
+    logger: false,
+    installed: [{
+      ...dnd5e,
+      register(ctx: ModuleContext) {
+        const map = ctx.tactical;
+        playerSight = !!map && "visibleTokens" in map && typeof map.visibleTokens === "function";
+        return dnd5e.register(ctx);
+      },
+    }],
+    openHosting: true,
+  });
+  t.after(async () => {
+    try {
+      assert.equal(db.databaseName, dbName);
+      await db.dropDatabase();
+    } finally {
+      await app.close();
+    }
+  });
+  const req = async (
+    method: "GET" | "POST" | "PATCH" | "PUT",
+    path: string,
+    token: string,
+    payload?: object,
+    status = 200,
+  ) => {
+    const response = await app.inject({
+      method,
+      url: `/api/v1${path}`,
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      ...(payload ? { payload } : {}),
+    });
+    assert.equal(
+      response.statusCode,
+      status,
+      `${method} ${path}: ${response.body.slice(0, 600)}`,
+    );
+    return status >= 400 ? response.json().error : response.json().data;
+  };
+  const account = async (displayName: string) =>
+    (
+      await req(
+        "POST",
+        "/auth/register",
+        "",
+        {
+          displayName,
+          email: `${randomUUID()}@dnd5e.test`,
+          password: randomUUID(),
+        },
+        201,
+      )
+    ).token as string;
+  const host = await account("主持"),
+    player = await account("先锋"),
+    other = await account("同伴");
+  const create = (year: string, token: string, name: string, values = {}) =>
+    req(
+      "POST",
+      "/sheets",
+      token,
+      { module: dnd5e.id, kind: `adventurer${year}`, name, values },
+      201,
+    );
+  return { req, create, account, host, player, other, playerSight };
+}
+
+test("DND-01 · 两版均可用同一模板生成独立怪物，与旧 NPC 同桌开战", async (t) => {
+  const { req, create, host, player } = await expedition(t);
+  for (const year of ["2014", "2024"]) {
+    const hero = await create(year, player, "引路人");
+    const old = await create(year, host, "旧守卫", { monsterNpc: true });
+    const source = await create(year, host, "雾港巡灯人", {
+      monsterNpc: true,
+      con: 12,
+      hpAdjustment: 7,
+      damage: 3,
+      monsterTraits: "暗门口令",
+      monsterActions: "潜入水下",
+      monsterRecharge: [{ name: "雾灯", ready: false }],
+    });
+    const template = { monsterTemplateId: source.id };
+    const a = await create(year, host, "巡灯人甲", template);
+    const b = await create(year, host, "巡灯人乙", template);
+    const table = await req("POST", "/tables", host, {
+      module: dnd5e.id, ruleSet: year, title: "雾港",
+    }, 201);
+    const tp = `/tables/${table.id}`;
+    await req("POST", tp + "/join", player, { sheetId: hero.id });
+    for (const card of [old, a, b])
+      await req("POST", tp + "/sheets", host, { sheetId: card.id });
+    await req("POST", tp + "/start", host, {});
+    const encounter = "/dnd5e" + tp + "/encounter";
+    const started = await req("POST", encounter, host, {
+      op: "start", version: 0, mode: "manual",
+      fighters: [hero, old, a, b].map(({ id }, x) => ({
+        id, x, y: 0, faction: x ? "守卫" : "旅团", surprised: false,
+      })),
+    });
+    assert.equal(started.fighters.length, 4);
+    const path = `/sheets/${a.id}`;
+    await req("POST", path + "/actions/takeDamage", host, {
+      tableId: table.id, params: { amount: 5 },
+    }, 201);
+    const wounded = await req("GET", path, host);
+    const values = {
+      conditions: [{ kind: "stunned", notes: "" }],
+      monsterRecharge: [{ ...wounded.values.monsterRecharge[0], ready: false }],
+    };
+    await req("PATCH", path, host, { version: wounded.version, values });
+    await req("PATCH", path, host, { version: wounded.version, values }, 409);
+    const status = async (id: string) => {
+      const { values: v } = await req("GET", "/sheets/" + id, host);
+      return [v.hp, v.incapacitated, v.monsterRecharge[0].ready];
+    };
+    assert.deepEqual(await status(a.id), [13, true, false]);
+    assert.deepEqual(await status(b.id), [18, false, true]);
+    assert.deepEqual(await status(source.id), [15, false, false]);
+    const battle = await req("GET", encounter, host);
+    const fighter = (id: string) => battle.fighters.find((f: { id: string }) => f.id === id);
+    assert.deepEqual([fighter(a.id).hp, fighter(a.id).disabled], [13, true]);
+    assert.deepEqual([fighter(b.id).hp, fighter(b.id).disabled], [18, false]);
+    assert.equal(fighter(old.id).npc, true);
+    const sheets = await req("GET", tp + "/sheets", player);
+    const npcs = sheets.filter((s: { id: string }) => s.id !== hero.id);
+    assert.equal(npcs.length, 3);
+    assert.doesNotMatch(JSON.stringify(npcs), /monsterTemplateId|monsterRecharge|monsterActions|monsterTraits/);
+    for (const url of [path, encounter, tp + "/tactical"]) {
+      const view = await req("GET", url, player);
+      assert.doesNotMatch(JSON.stringify(view), /暗门口令|潜入水下|雾灯|monsterTemplateId|monsterRecharge/);
+    }
+    assert.doesNotMatch(JSON.stringify(sheets), /暗门口令|潜入水下|雾灯/);
+  }
+});
 
 test(
   "远征手册 · 单模块双版、车卡与实桌裁定、地图、施法和休息",
   { timeout: 90000 },
   async (t) => {
-    assert.equal(dnd5e.id, "dnd5e");
-    const dbName = `triangle_dnd5e_${randomUUID().replaceAll("-", "")}`;
-    const { app, db } = await buildApp({
-      dbName,
-      mongoUri: process.env.TEST_MONGODB_URI!,
-      logger: false,
-      installed: [dnd5e],
-      openHosting: true,
-    });
-    t.after(async () => {
-      try {
-        assert.equal(db.databaseName, dbName);
-        await db.dropDatabase();
-      } finally {
-        await app.close();
-      }
-    });
-    const req = async (
-      method: "GET" | "POST" | "PATCH" | "PUT",
-      path: string,
-      token: string,
-      payload?: object,
-      status = 200,
-    ) => {
-      const response = await app.inject({
-        method,
-        url: `/api/v1${path}`,
-        headers: token ? { authorization: `Bearer ${token}` } : {},
-        ...(payload ? { payload } : {}),
-      });
-      assert.equal(
-        response.statusCode,
-        status,
-        `${method} ${path}: ${response.body.slice(0, 600)}`,
-      );
-      return status >= 400 ? response.json().error : response.json().data;
-    };
-    const account = async (displayName: string) =>
-      (
-        await req(
-          "POST",
-          "/auth/register",
-          "",
-          {
-            displayName,
-            email: `${randomUUID()}@dnd5e.test`,
-            password: randomUUID(),
-          },
-          201,
-        )
-      ).token as string;
-    const host = await account("主持"),
-      player = await account("先锋"),
-      other = await account("同伴");
-    const create = (year: string, token: string, name: string, values = {}) =>
-      req(
-        "POST",
-        "/sheets",
-        token,
-        { module: dnd5e.id, kind: `adventurer${year}`, name, values },
-        201,
-      );
+    const { req, create, account, host, player, other, playerSight } = await expedition(t);
+    t.diagnostic(`宿主玩家视野查询：${playerSight ? "可用" : "缺失，验证拒绝玩家操作及主持代办"}`);
     const hero = await create("2024", player, "松针", { journal: "私密日志" });
     const path = `/sheets/${hero.id}`;
     const read = async (token = player) =>
@@ -636,7 +720,7 @@ test(
       JSON.stringify(redacted),
       /旧版守卫|"x":|"y":|boardVersion/,
     );
-    assert.equal(redacted.fighters.length, 1);
+    assert.deepEqual(redacted.fighters.map((f: { id: string }) => f.id), playerSight ? [legacy.id] : []);
     await req(
       "POST",
       oldBattle,
@@ -684,7 +768,14 @@ test(
         version: next.version,
         op: "next",
       });
-    const current = await req("GET", oldBattle, player);
+    const viewer = await req("GET", oldBattle, player);
+    if (!playerSight) {
+      assert.deepEqual(viewer.fighters, []);
+      assert.equal(viewer.turn, undefined);
+      assert.equal(viewer.current, "hidden");
+    }
+    const operator = playerSight ? player : host;
+    const current = playerSight ? viewer : await req("GET", oldBattle, host);
     assert.equal(current.turn.actor, legacy.id);
     const hit = {
       version: next.version,
@@ -694,13 +785,13 @@ test(
       cardVersion: current.turn.cardVersion,
       boardVersion: grid.version,
     };
-    await req("POST", oldBattle, player, hit, 409);
+    if (!playerSight) await req("POST", oldBattle, player, hit, 403);
+    await req("POST", oldBattle, operator, hit, 409);
     await move({ op: "move", id: wrongNpc.id, scene: "pass", x: 2, y: 2 });
-    await req("POST", oldBattle, player, hit, 409);
-    const struck = await req("POST", oldBattle, player, {
-      ...hit,
-      boardVersion: grid.version,
-    });
+    await req("POST", oldBattle, operator, hit, 409);
+    const adjacent = { ...hit, boardVersion: grid.version };
+    if (!playerSight) await req("POST", oldBattle, player, adjacent, 403);
+    const struck = await req("POST", oldBattle, operator, adjacent);
     assert.equal(struck.turn.attack, false);
     assert.equal(struck.turn.action, false);
     await req("POST", oldBattle, host, { version: struck.version, op: "exit" });
