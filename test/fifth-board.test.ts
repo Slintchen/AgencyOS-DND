@@ -100,7 +100,10 @@ type Handler = (r: {
 }) => Promise<{ data: Snapshot }>;
 
 // Exercise the module routes with a deterministic, in-memory SDK boundary.
-async function room() {
+async function room(visibleTokens?: (id: string, user: string) => Promise<{
+  version: number;
+  ids: string[];
+} | null>) {
   const table = {
     id: "table",
     hostIds: ["dm"],
@@ -144,7 +147,7 @@ async function room() {
         { table, access: { host: user.id === "dm", member: true } },
       ],
     },
-    tactical: { board: async () => maps.read(), invalidate: () => {} },
+    tactical: { board: async () => maps.read(), invalidate: () => {}, visibleTokens },
     sheets: {
       platform: {
         withWork: async (
@@ -225,6 +228,24 @@ test("Only the DM sees board squares; no manual position or stale coordinate fal
   const publicLog = (await read("player")).log.join(" ");
   assert.match(publicLog, /谈判开始/);
   assert.doesNotMatch(publicLog, /山猫|cefb54c4/);
+});
+
+test("Only a matching player visibility snapshot can reveal an NPC on the board", async () => {
+  const sight = { version: 4, ids: [pc, npc] };
+  const { board, read, send } = await room(async (id, user) => {
+    assert.equal(id, "table");
+    assert.equal(user, "player");
+    return sight;
+  });
+  await send(start);
+  const view = await read("player");
+  assert.ok(view.fighters.some((f) => f.id === npc));
+  assert.doesNotMatch(JSON.stringify(view), /"x"|"y"|secret|boardVersion/);
+  board.version++;
+  assert.deepEqual((await read("player")).fighters, []);
+  sight.version = board.version;
+  sight.ids = [pc];
+  assert.doesNotMatch(JSON.stringify(await read("player")), /山猫|cefb54c4/);
 });
 
 test("Reject stale DM screens and a board changed after rolling, before saving any effects", async () => {

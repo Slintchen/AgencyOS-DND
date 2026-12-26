@@ -37,6 +37,13 @@ import {
 import { tickTalents } from "./talents.js";
 
 type Change = { id: string; version: number; patch: Record<string, unknown> };
+// Some hosts expose board() without a per-player visibility query.
+type EncounterMap = NonNullable<ModuleContext["tactical"]> & {
+  visibleTokens?(tableId: string, userId: string): Promise<{
+    version: number;
+    ids: readonly string[];
+  } | null>;
+};
 type State = {
   _id: string;
   history?: ReturnType<typeof startHistory>;
@@ -116,8 +123,9 @@ export async function encounters(ctx: ModuleContext) {
   const dice = ctx.dice.registerModule();
   await dice.recover(collection);
   const driver = ctx.autoCombat!;
+  const tactical: EncounterMap | undefined = ctx.tactical;
   const readBoard = async (id: string) =>
-    (await ctx.tactical?.board?.(id)) ?? null;
+    (await tactical?.board?.(id)) ?? null;
   // A GM's board snapshot is not evidence that a player can see the same target.
   async function sight(
     id: string,
@@ -128,7 +136,7 @@ export async function encounters(ctx: ModuleContext) {
   ) {
     if (host || (!b.board && version === undefined))
       return new Set(b.fighters.map((f) => f.id));
-    const seen = await ctx.tactical?.visibleTokens?.(id, user.id);
+    const seen = await tactical?.visibleTokens?.(id, user.id);
     return new Set(seen && seen.version === version ? seen.ids : []);
   }
   function controls(
