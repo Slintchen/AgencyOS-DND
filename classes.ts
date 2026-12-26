@@ -567,7 +567,7 @@ type Pool = {
 };
 
 // Assign each counter to a stable slot even when a lower-level feature is not yet available.
-function resources(v: Values, edition: Edition, id = String(v.classId)) {
+export function resources(v: Values, edition: Edition, id = String(v.classId)) {
   const modern = edition === "2024";
   const level = classLevel(v, id);
   const pools: Pool[] = [];
@@ -744,9 +744,12 @@ export function restoreFeatures(
   return patch;
 }
 
-function spendClass(v: Values, edition: Edition, key: string, amount: number) {
+export function spendClass(v: Values, edition: Edition, key: string, amount: number) {
+  if (!Number.isSafeInteger(amount) || amount < 1) fail("消耗数量必须是正整数。");
   const pool = resources(v, edition).find((p) => p.key === key);
   if (!pool) fail("此职业与等级没有这项资源，请核对职业资源编号。");
+  if (!Number.isSafeInteger(pool.max) || !Number.isSafeInteger(pool.spent) || pool.spent < 0)
+    fail("职业资源记录异常，请核对已用数。");
   const spent = pool.spent + amount;
   if (spent > pool.max) fail(`${pool.name}不足，当前可用 ${Math.max(0, pool.max - pool.spent)}。`);
   const patch: Record<string, unknown> = { [key]: spent };
@@ -1021,7 +1024,9 @@ export function classes(edition: Edition): Part {
           const feature = item && features.find((row) => row.id === item.id);
           if (!feature || !String(feature.name).trim()) fail("请先填写特性名称。");
           const pool = feature.pool as { current: number; max: number };
-          const current = pool.current - Number(params.amount);
+          const amount = Number(params.amount);
+          if (!Number.isSafeInteger(amount) || amount < 1) fail("消耗数量必须是正整数。");
+          const current = pool.current - amount;
           if (current < 0) fail("这项特性的剩余次数不足。");
           return {
             patch: {

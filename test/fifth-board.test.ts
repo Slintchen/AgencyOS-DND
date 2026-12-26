@@ -214,6 +214,8 @@ test("Only the DM sees board squares; no manual position or stale coordinate fal
   await assert.rejects(send({ op: "position", id: npc, x: 1, y: 2 }), /沙盘/);
   const player = await read("player");
   assert.deepEqual(player.roster, []);
+  // This fixture models SDK 0.3.8: board(), but no player visibility query.
+  assert.deepEqual(player.fighters, []);
   assert.doesNotMatch(JSON.stringify(player), /"x"|"y"|secret|boardVersion/);
   board.tokens[1].hidden = true;
   assert.doesNotMatch(JSON.stringify(await read("player")), /山猫|cefb54c4/);

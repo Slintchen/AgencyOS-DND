@@ -2,7 +2,7 @@
   "format": 1,
   "id": "dnd5e",
   "name": "D&D · 远征手册",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "sdk": "0.3.7",
   "entry": "index.mjs",
   "web": true

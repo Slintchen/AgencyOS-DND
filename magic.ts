@@ -146,7 +146,7 @@ function profile(v: Values, ability: Ability | undefined, edition: Edition) {
   return `${label} · 职业戏法 ${zero}/${cantrips} · ${kind} ${spells.length - zero}/${count}（不含额外法术）`;
 }
 
-function bonuses(v: Values, ability: Ability | undefined) {
+export function bonuses(v: Values, ability: Ability | undefined) {
   const bonus = ability ? mod(v, ability) + pb(v) : 0;
   return {
     spellAttack: bonus + Number(v.spellAttackAdjustment),
@@ -154,14 +154,14 @@ function bonuses(v: Values, ability: Ability | undefined) {
   };
 }
 
-function abilityOf(v: Values, edition: Edition, row?: Values) {
+export function abilityOf(v: Values, edition: Edition, row?: Values) {
   if (row && row.ability !== "auto") return row.ability as Ability;
   if (v.spellAbility !== "auto") return v.spellAbility as Ability;
   if (row?.source === "arcanum") return casting.warlock;
   return casting[casters(v, edition)[0]?.classId ?? String(v.classId)];
 }
 
-const spent = (v: Values, rank: number) => Number(v[`slotUsed${rank}`]);
+const spent = (v: Values, rank: number) => Number(v[`slotUsed${rank}`] ?? 0);
 const arcaneKey = (rank: number) => `arcanumUsed${rank}`;
 
 function summary(v: Values, edition: Edition) {
@@ -266,6 +266,8 @@ const columns: SheetScalarField[] = [
     label: "效果",
     options: [
       { value: "damage", label: "伤害" },
+      { value: "half", label: "伤害 · 豁免成功减半" },
+      { value: "negate", label: "伤害 · 豁免成功无伤" },
       { value: "heal", label: "治疗" },
       { value: "other", label: "其他" },
     ],
@@ -275,6 +277,46 @@ const columns: SheetScalarField[] = [
   { id: "growth", type: "integer", label: "每升环 / 戏法成长增加骰数", min: 0, max: 3 },
   { id: "flat", type: "integer", label: "效果固定修正", min: -50, max: 50 },
   { id: "addMod", type: "boolean", label: "效果另加施法属性调整值" },
+  { id: "range", type: "integer", label: "射程（尺）· -1 自动", min: -1, max: 5280, default: -1 },
+  {
+    id: "radius",
+    type: "integer",
+    label: "半径（尺）· -1 自动，0 单体",
+    min: -1,
+    max: 600,
+    default: -1,
+  },
+  {
+    id: "rounds",
+    type: "integer",
+    label: "持续轮数 · -1 自动，0 瞬发",
+    min: -1,
+    max: 14400,
+    default: -1,
+  },
+  {
+    id: "timing",
+    type: "choice",
+    label: "施法时机",
+    options: [
+      { value: "auto", label: "随示例 / 动作" },
+      { value: "action", label: "动作" },
+      { value: "bonus", label: "附赠动作" },
+      { value: "reaction", label: "反应（时机由主持裁定）" },
+    ],
+  },
+  {
+    id: "side",
+    type: "choice",
+    label: "作用对象",
+    options: [
+      { value: "auto", label: "随示例 / 效果" },
+      { value: "enemy", label: "敌方" },
+      { value: "ally", label: "友方（含自己）" },
+      { value: "self", label: "自身" },
+      { value: "any", label: "不分敌我" },
+    ],
+  },
   {
     id: "notes",
     type: "text",
@@ -284,11 +326,12 @@ const columns: SheetScalarField[] = [
   },
 ];
 
-function examples(edition: Edition) {
+export function examples(edition: Edition) {
   const healing = edition === "2014" ? 1 : 2;
   return {
     fireBolt: {
       name: "火焰箭",
+      range: 120,
       target: "attack",
       dice: 1,
       sides: "10",
@@ -297,6 +340,7 @@ function examples(edition: Edition) {
     },
     sacredFlame: {
       name: "圣火术",
+      range: 60,
       target: "dex",
       dice: 1,
       sides: "8",
@@ -305,6 +349,7 @@ function examples(edition: Edition) {
     },
     eldritchBlast: {
       name: "魔能爆",
+      range: 120,
       target: "attack",
       dice: 1,
       sides: "10",
@@ -312,6 +357,10 @@ function examples(edition: Edition) {
     },
     detectMagic: {
       name: "侦测魔法",
+      range: 0,
+      side: "self",
+      rounds: 100,
+      effect: "other",
       level: 1,
       ritual: true,
       concentration: true,
@@ -319,12 +368,17 @@ function examples(edition: Edition) {
     },
     bless: {
       name: "祝福术",
+      range: 30,
+      side: "ally",
+      rounds: 10,
+      effect: "other",
       level: 1,
       concentration: true,
       notes: "动作 · 30 尺 · 至多 1 分钟；攻击与豁免另掷 d4，升环增加目标",
     },
     cureWounds: {
       name: "疗伤术",
+      range: 5,
       level: 1,
       effect: "heal",
       dice: healing,
@@ -335,6 +389,8 @@ function examples(edition: Edition) {
     },
     healingWord: {
       name: "治愈真言",
+      range: 60,
+      timing: "bonus",
       level: 1,
       effect: "heal",
       dice: healing,
@@ -345,13 +401,29 @@ function examples(edition: Edition) {
     },
     huntersMark: {
       name: "猎人印记",
+      range: 90,
+      timing: "bonus",
+      rounds: 600,
+      effect: "other",
+      side: "enemy",
       level: 1,
       concentration: true,
       notes: "附赠动作 · 90 尺 · 命中时另加 1d6；升环可延时",
     },
-    shield: { name: "护盾术", level: 1, notes: "反应 · 自身 · AC +5，至下个自己回合开始" },
+    shield: {
+      name: "护盾术",
+      level: 1,
+      range: 0,
+      side: "self",
+      timing: "reaction",
+      rounds: 1,
+      effect: "other",
+      notes: "反应 · 自身 · AC +5，至下个自己回合开始",
+    },
     guidingBolt: {
       name: "曳光弹",
+      range: 120,
+      rounds: 1,
       level: 1,
       target: "attack",
       dice: 4,
@@ -361,6 +433,10 @@ function examples(edition: Edition) {
     },
     holdPerson: {
       name: "人类定身术",
+      range: 60,
+      rounds: 10,
+      side: "enemy",
+      effect: "other",
       level: 2,
       target: "wis",
       concentration: true,
@@ -368,6 +444,10 @@ function examples(edition: Edition) {
     },
     fireball: {
       name: "火球术",
+      range: 150,
+      radius: 20,
+      side: "any",
+      effect: "half",
       level: 3,
       target: "dex",
       dice: 8,
@@ -452,6 +532,44 @@ function cost(v: Values, spell: Values, params: Values, edition: Edition) {
   return { label: `${rank} 环`, rank, patch: { [`slotUsed${rank}`]: spent(v, rank) + 1 } };
 }
 
+// The encounter selector can preview a higher slot explicitly; auto uses the
+// lowest payable rank, preferring an ordinary slot to a pact slot on ties.
+export function combatCost(v: Values, spell: Values, slot: number, edition: Edition) {
+  if (!Number.isInteger(slot) || slot < 0 || slot > 9) fail("法术位应为 0 至 9 的整数。");
+  if (!slot && spell.level && spell.source !== "arcanum") {
+    const { standard, pactMax, pactRank } = pools(v, edition);
+    const rank = ranks.find(
+      (n) => n >= Number(spell.level) && spent(v, n) < Number(standard[n - 1]),
+    );
+    if (
+      pactRank >= Number(spell.level) &&
+      Number(v.pactUsed) < pactMax &&
+      (!rank || pactRank < rank)
+    )
+      return cost(v, spell, { method: "pact" }, edition);
+    if (rank) slot = rank;
+  }
+  return cost(v, spell, { slot }, edition);
+}
+
+export function spellDice(
+  v: Values,
+  spell: Values,
+  ability: Ability,
+  rank: number,
+  critical: boolean,
+) {
+  const scale = rank
+    ? rank - Number(spell.level)
+    : [5, 11, 17].filter((n) => Number(v.level) >= n).length;
+  const effect = spell.effect === "other" ? "效果" : spell.effect === "heal" ? "治疗" : "伤害";
+  const count =
+    (Number(spell.dice ?? 0) + Number(spell.growth ?? 0) * scale) *
+    (critical && effect === "伤害" ? 2 : 1);
+  const bonus = Number(spell.flat ?? 0) + (spell.addMod ? mod(v, ability) : 0);
+  return { count, effect, bonus, expression: `${count}d${spell.sides}` };
+}
+
 async function cast(call: SheetActionCall, edition: Edition) {
   const {
     sheet: { values: v, computed },
@@ -486,16 +604,8 @@ async function cast(call: SheetActionCall, edition: Edition) {
     );
   } else if (spell.target !== "none")
     details.push(`目标进行${labels[spell.target as Ability]}豁免 DC ${spellDC}`);
-  const scale = rank
-    ? rank - Number(spell.level)
-    : [5, 11, 17].filter((n) => Number(v.level) >= n).length;
-  const count =
-    (Number(spell.dice) + Number(spell.growth) * scale) *
-    (critical && spell.effect === "damage" ? 2 : 1);
-  const bonus = Number(spell.flat) + (spell.addMod ? mod(v, ability) : 0);
+  const { count, bonus, effect, expression } = spellDice(v, spell, ability, rank, critical);
   if (!missed && (count || bonus)) {
-    const effect = spell.effect === "damage" ? "伤害" : spell.effect === "heal" ? "治疗" : "效果";
-    const expression = `${count}d${spell.sides}`;
     const dice = count ? (await call.roll(expression, { purpose: `法术${effect}` })).total : 0;
     const total = spell.effect === "other" ? dice + bonus : Math.max(0, dice + bonus);
     details.push(
@@ -573,7 +683,7 @@ export function magic(edition: Edition): Part {
       {
         id: "spellbook",
         label: "法术记录",
-        hint: "自填或追加示例，按行施放。法师法术书可保留未准备仪式。每次结算一次攻击或一组效果骰；多段、特殊成长与命中后追加请另掷。戏法在 5、11、17 级成长。",
+        hint: "桌卡按行施放只给参考值；遭遇内自动结算，只有该路径计入每回合施法限制。-1 随同名同环示例，无示例默认动作、60 尺、单体、瞬发（专注 10 轮）；伤害默认对敌，治疗对友。自填持续效果由主持裁定。",
         fields: [
           {
             id: "spells",

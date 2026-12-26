@@ -95,7 +95,7 @@ test(
     assert.equal(table.ruleSet, "2024");
     assert.equal(hero.kind, "adventurer2024");
     const wrong = await create("2014", player, "旧版先锋");
-    const wrongNpc = await create("2014", host, "旧版守卫");
+    const wrongNpc = await create("2014", host, "旧版守卫", { level: 12 });
     const tp = `/tables/${table.id}`;
     assert.equal(table.allowMulticlass, false);
     for (const year of ["2014", "2024"]) {
@@ -343,6 +343,57 @@ test(
     ];
     const start = { op: "start", mode: "manual", fighters };
     const stranger = await account("外人");
+    const loot = `/dnd5e${tp}/loot`;
+    const coin = { name: "银币", qty: 1 };
+    const key = { name: "铜钥匙", qty: 1 };
+    const drop = { version: 0, op: "drop", item: coin };
+    await req("GET", loot, stranger, undefined, 403);
+    await req("POST", loot, player, drop, 403);
+    await req("POST", loot, host, drop);
+    await req("POST", loot, player, {
+      version: 1,
+      op: "pickup",
+      actor: hero.id,
+      item: coin,
+    });
+    await req("POST", loot, host, { ...drop, version: 2, item: key });
+    await req("POST", loot, host, {
+      version: 3,
+      op: "assign",
+      to: ally.id,
+      item: key,
+    });
+    const trade = await req("POST", loot, player, {
+      version: 4,
+      op: "offer",
+      actor: hero.id,
+      to: ally.id,
+      give: coin,
+      want: key,
+    });
+    assert.equal(
+      trade.players.find((p: { id: string }) => p.id === ally.id).items,
+      undefined,
+    );
+    const accept = {
+      version: 5,
+      op: "accept",
+      actor: ally.id,
+      id: trade.offers[0].id,
+    };
+    await req("POST", loot, player, accept, 403);
+    await req("POST", loot, other, accept);
+    await req("POST", loot, other, accept, 409);
+    const result = await req("GET", loot, host);
+    assert.deepEqual(result.offers, []);
+    assert.deepEqual(
+      result.players.find((p: { id: string }) => p.id === hero.id).items,
+      [key],
+    );
+    assert.deepEqual(
+      result.players.find((p: { id: string }) => p.id === ally.id).items,
+      [coin],
+    );
     await req("GET", ep, stranger, undefined, 403);
     assert.equal((await req("GET", ep, host)).roster.length, 4);
     await post(0, start, player, 403);
@@ -405,7 +456,39 @@ test(
       battle = await post(battle.version, { op: "next" });
     assert.equal(battle.round, 2);
     assert.equal(battle.current, publicView.current);
+    while (battle.current !== hero.id && battle.round === 2)
+      battle = await post(battle.version, { op: "next" });
+    const own = await req("GET", ep, player);
+    assert.equal(own.turn.actor, hero.id);
+    assert.equal((await req("GET", ep, other)).turn, undefined);
+    const cast = {
+      op: "cast",
+      actor: hero.id,
+      cardVersion: own.turn.cardVersion,
+      spell: 0,
+      slot: 1,
+      target: hero.id,
+    };
+    await post(battle.version, cast, other, 403);
+    await post(
+      battle.version,
+      { ...cast, cardVersion: cast.cardVersion - 1 },
+      player,
+      409,
+    );
+    await post(
+      battle.version,
+      { ...cast, op: "cast", target: enemy.id },
+      player,
+      409,
+    );
+    battle = await post(battle.version, cast, player);
+    assert.equal(battle.turn.action, false);
+    assert.match(battle.turn.effects.join(" "), /祝福术/);
+    await post(own.version, cast, player, 409);
+    assert.equal((await read()).slotUsed1, 1);
     battle = await post(battle.version, { op: "exit" });
+    assert.equal((await read()).concentration, "");
     assert.equal(battle.current, "");
     assert.match(battle.reason, /主持/);
     battle = await post(battle.version, { ...start, mode: "npc" });
@@ -433,6 +516,7 @@ test(
     assert.equal(final.current, "");
     assert.match(final.reason, /所有玩家角色阵亡/);
     await req("POST", tp + "/end", host, {});
+    await req("GET", loot, player, undefined, 409);
     await req("GET", ep, host, undefined, 409);
     const ended = await overview(player);
     assert.deepEqual([ended.active, ended.completed, ended.battles], [0, 1, 3]);
@@ -594,7 +678,32 @@ test(
       op: "next",
     });
     await react(201);
-    await req("POST", oldBattle, host, { version: after.version, op: "exit" });
+    let next = after;
+    if (next.current !== legacy.id)
+      next = await req("POST", oldBattle, host, {
+        version: next.version,
+        op: "next",
+      });
+    const current = await req("GET", oldBattle, player);
+    assert.equal(current.turn.actor, legacy.id);
+    const hit = {
+      version: next.version,
+      op: "strike",
+      actor: legacy.id,
+      target: wrongNpc.id,
+      cardVersion: current.turn.cardVersion,
+      boardVersion: grid.version,
+    };
+    await req("POST", oldBattle, player, hit, 409);
+    await move({ op: "move", id: wrongNpc.id, scene: "pass", x: 2, y: 2 });
+    await req("POST", oldBattle, player, hit, 409);
+    const struck = await req("POST", oldBattle, player, {
+      ...hit,
+      boardVersion: grid.version,
+    });
+    assert.equal(struck.turn.attack, false);
+    assert.equal(struck.turn.action, false);
+    await req("POST", oldBattle, host, { version: struck.version, op: "exit" });
     await req(
       "POST",
       `/sheets/${legacy.id}/actions/longRest`,

@@ -3,6 +3,7 @@ import { contract, moduleId } from "./encounter-api.js";
 import { defineModule, sdkVersion } from "@agencyos/module-sdk";
 import { monster } from "./monster.js";
 import { registerArchive } from "./private-card.js";
+import { registerLoot } from "./loot.js";
 import type {
   ModuleContext,
   SheetKind,
@@ -62,7 +63,7 @@ function encounter(edition: Edition): Part {
       {
         id: "turn",
         label: "先攻与回合",
-        hint: "遭遇面板自动排序和刷新回合标记。手动战斗时，攻击、施法不会自动消耗动作，以便处理额外攻击与反应。",
+        hint: "遭遇面板自动排序和刷新回合。回合行动会结算目标并扣除消耗；单独使用桌卡上的攻击、施法仅作手动裁定，请勿重复操作。",
         fields: [
           {
             id: "initiativeRoll",
@@ -286,13 +287,15 @@ export function dnd5e() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.5.0",
+    version: "1.6.0",
     contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],
     capabilities: [
       id,
       `${id}.encounter-v1`,
+      `${id}.turn-actions-v1`,
+      `${id}.loot-v1`,
       `${id}.scenario-studio-v1`,
       `${id}.pixel-dungeon-v1`,
       `${id}.nc-sa-v1`,
@@ -357,6 +360,7 @@ export function dnd5e() {
     async register(ctx) {
       const { sheets, tactical, chat } = ctx;
       registerArchive(ctx);
+      await registerLoot(ctx);
       return { sheets, tactical, chat, combat: await encounters(ctx) };
     },
   });

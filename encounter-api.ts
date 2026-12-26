@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ApiError, type ModuleContract } from "@agencyos/module-sdk";
 import { archiveRoutes } from "./private-card.js";
+import { lootRoutes } from "./loot-api.js";
 
 const count = z.int().nonnegative();
 const version = count;
@@ -17,7 +18,26 @@ const placement = z.strictObject({
   faction: z.string().trim().min(1).max(16),
   surprised: z.boolean(),
 });
+const action = {
+  version,
+  boardVersion: version.optional(),
+  actor: z.uuid(),
+  cardVersion: version,
+};
 const command = z.discriminatedUnion("op", [
+  z.strictObject({ ...action, op: z.literal("strike"), target: z.uuid() }),
+  z.strictObject({
+    ...action,
+    op: z.literal("cast"),
+    target: z.uuid(),
+    spell: count.max(149),
+    slot: count.max(9),
+  }),
+  z.strictObject({
+    ...action,
+    op: z.literal("talent"),
+    talent: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+  }),
   z.strictObject({
     version,
     boardVersion: version.optional(),
@@ -26,8 +46,17 @@ const command = z.discriminatedUnion("op", [
     fighters: z.array(placement).min(2).max(40),
   }),
   z.strictObject({ version, op: z.literal("position"), ...point }),
-  z.strictObject({ version, boardVersion: version.optional(), op: z.literal("mode"), mode }),
-  z.strictObject({ version, boardVersion: version.optional(), op: z.literal("next") }),
+  z.strictObject({
+    version,
+    boardVersion: version.optional(),
+    op: z.literal("mode"),
+    mode,
+  }),
+  z.strictObject({
+    version,
+    boardVersion: version.optional(),
+    op: z.literal("next"),
+  }),
   z.strictObject({
     version,
     boardVersion: version.optional(),
@@ -44,8 +73,46 @@ const command = z.discriminatedUnion("op", [
   }),
 ]);
 const identity = { id: z.uuid(), name: z.string(), npc: z.boolean() };
+const turn = z.strictObject({
+  actor: z.uuid(),
+  cardVersion: version,
+  action: z.boolean(),
+  attack: z.boolean(),
+  bonus: z.boolean(),
+  reaction: z.boolean(),
+  weapon: z.strictObject({ name: z.string(), range: count }),
+  targets: z.array(z.strictObject({ id: z.uuid(), feet: count })).max(40),
+  spells: z
+    .array(
+      z.strictObject({
+        index: count,
+        name: z.string(),
+        level: count,
+        range: count,
+        radius: count,
+        rounds: count,
+        target: z.enum(["enemy", "ally", "self", "any"]),
+        description: z.string(),
+        timing: z.enum(["action", "bonus", "reaction", "free"]),
+      }),
+    )
+    .max(150),
+  talents: z
+    .array(
+      z.strictObject({
+        id: z.string(),
+        name: z.string(),
+        description: z.string(),
+        available: z.boolean(),
+      }),
+    )
+    .max(160),
+  passives: z.array(z.string()),
+  effects: z.array(z.string()),
+});
 const response = z.strictObject({
   version,
+  turn: turn.optional(),
   mode,
   board: z.boolean(),
   paused: z.boolean(),
@@ -59,7 +126,12 @@ const response = z.strictObject({
     z.strictObject({
       ...identity,
       token: z
-        .strictObject({ x: point.x, y: point.y, scene: z.string(), hidden: z.boolean() })
+        .strictObject({
+          x: point.x,
+          y: point.y,
+          scene: z.string(),
+          hidden: z.boolean(),
+        })
         .optional(),
     }),
   ),
@@ -77,7 +149,11 @@ export type Command = z.infer<typeof command>;
 export function parseCommand(body: unknown) {
   const result = command.safeParse(body);
   if (!result.success)
-    throw new ApiError(400, "DND5E_COMMAND", "请检查操作、版本、阵营名、坐标与参战名单。");
+    throw new ApiError(
+      400,
+      "DND5E_COMMAND",
+      "请检查操作、版本、阵营名、坐标与参战名单。",
+    );
   return result.data;
 }
 export const moduleId = "dnd5e";
@@ -114,7 +190,7 @@ export async function contract(): Promise<ModuleContract> {
     path,
     response: schema(response),
     description:
-      "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开；开战、推进、更改模式和恢复时可传 boardVersion。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。",
+      "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开。turn 仅供主持或当前玩家，距离单位英尺。strike/cast/talent 必须带当前 actor、cardVersion、version，绑定沙盘还须传 boardVersion。spell 是卡内从零起的索引，slot=0 自动。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。",
   };
   return {
     routes: [
@@ -122,7 +198,7 @@ export async function contract(): Promise<ModuleContract> {
       {
         ...shared,
         method: "post",
-        summary: "宣言或主持裁定、开始战斗、移位、切换模式、暂停、恢复、推进或退战",
+        summary: "宣言、主持裁定、管理战斗轮、攻击、施法或使用职业特性",
         requestBody: {
           required: true,
           content: { "application/json": { schema: schema(command) } },
@@ -137,6 +213,7 @@ export async function contract(): Promise<ModuleContract> {
         response: schema(overviewResponse),
       },
       ...archiveRoutes(),
+      ...(lootRoutes() ?? []),
     ],
   };
 }

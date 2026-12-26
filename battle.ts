@@ -1,3 +1,6 @@
+import type { SpellEffect } from "./combat-spells.js";
+import type { TalentState } from "./talents.js";
+
 export type Fighter = {
   id: string;
   name: string;
@@ -28,6 +31,9 @@ export type Battle = {
   // Only explicitly public narration can be shown when the roster is redacted.
   narration?: number[];
   publicFrom?: number;
+  effects?: SpellEffect[];
+  talents?: TalentState;
+  spentSpell?: "bonus" | "slot" | "both" | "cantrip";
 };
 
 // A downed PC still gets a turn for death saves. Keep even eliminated participants
@@ -72,7 +78,9 @@ export function begin(
     }
     f.initiative = face + f.bonus;
     const modifier = f.bonus >= 0 ? `+${f.bonus}` : String(f.bonus);
-    const note = surprisedTurn(b, f) ? "（受突袭，首回合不能移动或行动，结束前不能反应）" : "";
+    const note = surprisedTurn(b, f)
+      ? "（受突袭，首回合不能移动或行动，结束前不能反应）"
+      : "";
     b.log.push(`${purpose}：${dice} ${modifier} = ${f.initiative}${note}`);
   }
   // Stable sort preserves the DM's order on ties, including mixed PC/NPC ties.
@@ -85,9 +93,12 @@ export function checkEnd(b: Battle): void {
   if (b.reason) return;
   const players = b.fighters.filter((f) => !f.npc);
   const remaining = b.fighters.filter(takesTurn);
-  if (players.length && players.every((f) => f.dead)) b.reason = "所有玩家角色阵亡";
-  else if (new Set(remaining.map((f) => f.faction)).size < 2) b.reason = "已无对立阵营";
-  else if (remaining.every((f) => f.disabled && f.hp > 0)) b.reason = "所有参战者均已失能";
+  if (players.length && players.every((f) => f.dead))
+    b.reason = "所有玩家角色阵亡";
+  else if (new Set(remaining.map((f) => f.faction)).size < 2)
+    b.reason = "已无对立阵营";
+  else if (remaining.every((f) => f.disabled && f.hp > 0))
+    b.reason = "所有参战者均已失能";
   if (b.reason) b.current = "";
 }
 
@@ -110,7 +121,13 @@ export function chooseTarget(
   actor: Fighter,
   pick: (length: number, distance: number) => number,
 ): Fighter | undefined {
-  if (b.reason || actor.dead || actor.hp <= 0 || actor.disabled || surprisedTurn(b, actor))
+  if (
+    b.reason ||
+    actor.dead ||
+    actor.hp <= 0 ||
+    actor.disabled ||
+    surprisedTurn(b, actor)
+  )
     return undefined;
   let closest = Infinity;
   const candidates: Fighter[] = [];
@@ -124,5 +141,7 @@ export function chooseTarget(
     }
     if (distance === closest) candidates.push(f);
   }
-  return candidates.length > 1 ? candidates[pick(candidates.length, closest)] : candidates[0];
+  return candidates.length > 1
+    ? candidates[pick(candidates.length, closest)]
+    : candidates[0];
 }
