@@ -2,6 +2,10 @@
 
 **非商用 · 相同方式共享** · [许可](LICENSE) · [署名与修改说明](NOTICE.md) · [改版源码](https://github.com/Slintchen/AgencyOS-DND) · [FullPeople 原作](https://github.com/FullPeople/DND-card-web)
 
+## 开发协助
+
+感谢 [@lrainlxy](https://github.com/lrainlxy) 在 DND-01 中实现怪物模板与独立实例，补齐宿主缺少玩家视野查询时的 NPC 隐私保护，并完成 2014、2024 双版回归测试和交接验证。
+
 ## 致谢 · 车卡工具与 Wiki
 
 感谢 **FullPeople** 和 [DND-card-web 的贡献者](https://github.com/FullPeople/DND-card-web/graphs/contributors) 提供车卡工具、纸面卡编辑器、角色簿和规则检索页面。**[原项目仓库：FullPeople/DND-card-web](https://github.com/FullPeople/DND-card-web)**。本模块在原页面上适配了像素地下城主题，加入离线职业目录、按账号分簿、从已有桌卡回填及逐项核对写回。请将这些改动的问题反馈到本模块仓库。
