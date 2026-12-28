@@ -116,6 +116,33 @@ function scene(edition: Edition = "2024") {
 }
 
 for (const edition of ["2014", "2024"] as const) {
+  test(`${edition}: fireball resolves each save before defenses without changing the shared roll`, () => {
+    const { t, foe, prepare, add, sheet, dice, rolls } = scene(edition);
+    const resistant = add("乙", "敌人", 7);
+    const immune = add("丙", "敌人", 8);
+    for (const [f, effect] of [[foe, "vulnerable"], [resistant, "resist"], [immune, "immune"]] as const) {
+      f.npc = true;
+      t.patch(sheet(f), { monsterNpc: true, monsterDefenses: [{ damageType: "fire", effect }] });
+    }
+    prepare("fireball");
+    dice.push(20, 23, 20, 1);
+    cast(t, foe, 0, 3);
+    assert.deepEqual(rolls, ["1d20", "8d6", "1d20", "1d20"]);
+    assert.deepEqual([foe, resistant, immune].map((f) => sheet(f).values.damage), [22, 5, 0]);
+    assert.match(t.b.log.join(""), /首领 受到 22 点法术伤害.*乙 受到 5 点法术伤害.*丙 受到 0 点法术伤害/);
+  });
+
+  test(`${edition}: custom spell names, notes and a wrong template rank cannot imply fire damage`, () => {
+    const { t, foe, prepare, sheet, start } = scene(edition);
+    foe.npc = true;
+    t.patch(sheet(foe), { monsterNpc: true, monsterDefenses: [{ damageType: "fire", effect: "immune" }] });
+    prepare({ name: "仿火球术", notes: "火焰", flat: 5 }, { name: "火球术", level: 1, flat: 6 });
+    cast(t, foe, 0, 0);
+    start(2);
+    cast(t, foe, 1, 0);
+    assert.equal(sheet(foe).values.damage, 11);
+  });
+
   test(`${edition}: a sparse older card keeps row indices and uses the right healing dice and action`, () => {
     const { t, v, prepare, actor, foe, add, sheet, dice, rolls } = scene(edition);
     const ally = add("濒死者", "玩家", 1, {
@@ -353,6 +380,24 @@ test("2024: ranger uses favored enemy before slots, resists mark concentration l
   clearSpells(t);
   assert.equal(v.concentration, "");
   assert.equal(marked(t, actor, foe), false);
+});
+
+test("2024: fire bolt and Hunter's Mark resolve fire and force separately for one hit", () => {
+  const { t, foe, prepare, sheet, dice, rolls } = scene();
+  foe.npc = true;
+  t.patch(sheet(foe), {
+    monsterNpc: true,
+    monsterDefenses: [
+      { damageType: "fire", effect: "immune" },
+      { damageType: "force", effect: "vulnerable" },
+    ],
+  });
+  prepare("huntersMark", "fireBolt");
+  cast(t, foe, 0, 1);
+  dice.push(18, 11, 3);
+  cast(t, foe, 1, 0);
+  assert.deepEqual(rolls, ["1d20", "2d10", "1d6"]);
+  assert.equal(sheet(foe).values.damage, 6);
 });
 
 test("2014: any non-action-cantrip prevents a bonus spell; 2024 allows a slotless bonus cantrip", () => {

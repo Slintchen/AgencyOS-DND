@@ -35,6 +35,7 @@ import {
   tickSpells,
 } from "./combat-spells.js";
 import { tickTalents } from "./talents.js";
+import { rechargeMonster } from "./monster-actions.js";
 
 type Change = { id: string; version: number; patch: Record<string, unknown> };
 // Some hosts expose board() without a per-player visibility query.
@@ -224,7 +225,7 @@ export async function encounters(ctx: ModuleContext) {
         visible: seen,
         roll: readonly,
         patch: readonly,
-      });
+      }, host);
     }
     const roster = host
       ? seated(table)
@@ -338,6 +339,7 @@ export async function encounters(ctx: ModuleContext) {
       access: { host },
     } = await access(user, id);
     const action = "actor" in cmd ? cmd : undefined;
+    if (cmd.op === "monster" && !host) throw forbidden();
     if (
       action
         ? !controls(table, user, host, action.actor)
@@ -538,6 +540,8 @@ export async function encounters(ctx: ModuleContext) {
       const active = turnFor(turn);
       tickSpells(active);
       tickTalents(active);
+      // A resume, mode change or pending write recovery is not a new turn.
+      if (f.npc) rechargeMonster(active);
       const blocked = surprisedTurn(turn, f);
       patch(cards.get(f.id)!, {
         spentAction: blocked,

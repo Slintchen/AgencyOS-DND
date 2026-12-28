@@ -8,7 +8,7 @@ import dnd5e from "../index.js";
 import { buildApp } from "@host/app";
 import { sheetTemplateOf } from "@host/sheets";
 
-async function expedition(t: TestContext) {
+async function expedition(t: TestContext, afterWrite?: (id: string) => void) {
   assert.equal(dnd5e.id, "dnd5e");
   const dbName = `triangle_dnd5e_${randomUUID().replaceAll("-", "")}`;
   // Observe the host capability independently of the module's responses.
@@ -22,6 +22,18 @@ async function expedition(t: TestContext) {
       register(ctx: ModuleContext) {
         const map = ctx.tactical;
         playerSight = !!map && "visibleTokens" in map && typeof map.visibleTokens === "function";
+        if (afterWrite) {
+          // Lose only the acknowledgement, not the SDK's actual versioned write.
+          const sheets = Object.create(ctx.sheets) as ModuleContext["sheets"];
+          Object.defineProperty(sheets, "update", {
+            value: async (...args: Parameters<typeof ctx.sheets.update>) => {
+              const updated = await ctx.sheets.update(...args);
+              afterWrite(updated.id);
+              return updated;
+            },
+          });
+          return dnd5e.register({ ...ctx, sheets });
+        }
         return dnd5e.register(ctx);
       },
     }],
@@ -82,6 +94,162 @@ async function expedition(t: TestContext) {
     );
   return { req, create, account, host, player, other, playerSight };
 }
+
+test("DND-03/04 · 双版主持动作、防御、回合充能与重试隔离", async (t) => {
+  let interrupt = "";
+  const { req, create, host, player } = await expedition(t, (id) => {
+    if (id !== interrupt) return;
+    interrupt = "";
+    throw new Error("lost sheet update acknowledgement");
+  });
+  for (const year of ["2014", "2024"]) {
+    // A player cannot gain NPC actions by ticking the quick-card checkbox.
+    const hero = await create(year, player, "旅人", { monsterNpc: true, monsterFlame: true });
+    const source = await create(year, host, "火蜥", {
+      monsterNpc: true, monsterFlame: true, monsterMultiattack: true,
+      monsterFlameReady: false, initiativeAdjustment: 50, monsterActions: "主持密记",
+    });
+    const actor = await create(year, host, "火蜥甲", { monsterTemplateId: source.id });
+    const immune = year === "2014";
+    const guard = await create(year, host, "冰卫", {
+      monsterNpc: true, hpAdjustment: 100,
+      monsterDefenses: [{ damageType: "fire", effect: immune ? "immune" : "vulnerable" }],
+      conditions: [{ kind: "stunned", notes: "" }], // automatic failed DEX save
+    });
+    const table = await req("POST", "/tables", host, {
+      module: dnd5e.id, ruleSet: year, title: "冰桥",
+    }, 201);
+    const tp = `/tables/${table.id}`;
+    await req("POST", tp + "/join", player, { sheetId: hero.id });
+    for (const npc of [actor, guard]) await req("POST", tp + "/sheets", host, { sheetId: npc.id });
+    const lineup = [actor, guard, hero];
+    const onBoard = year === "2014";
+    if (onBoard) {
+      const path = tp + "/tactical";
+      let grid = await req("GET", path, host);
+      const change = async (action: object) => {
+        grid = await req("POST", path, host, { action, version: grid.version });
+      };
+      await change({ op: "settings", settings: { ...grid.settings, enabled: true } });
+      const blank = Array(65).fill(0);
+      await change({ op: "publish", scenes: [{
+        id: "bridge", name: "冰桥", width: 13, height: 5, ground: Array(65).fill(1),
+        rugs: blank, objects: blank, props: blank, blocked: blank,
+      }] });
+      for (const [x, npc] of lineup.entries())
+        await change({ op: "deploy", scene: "bridge", id: npc.id, x, y: 0 });
+    }
+    await req("POST", tp + "/start", host, {});
+    const ep = "/dnd5e" + tp + "/encounter";
+    const sheet = (id: string) => req("GET", `/sheets/${id}`, host);
+    const rolls = async () => (await req("GET", tp + "/rolls?limit=100", host)).items;
+    let b = await req("POST", ep, host, {
+      version: 0, op: "start", mode: "manual",
+      fighters: lineup.map(({ id }, x) => ({
+        id, ...(onBoard ? {} : { x, y: 0 }), faction: x ? "旅团" : "火山", surprised: false,
+      })),
+    });
+    assert.equal(b.board, onBoard);
+    assert.equal(b.current, actor.id);
+    assert.deepEqual(b.turn.monsterActions.map((o: { id: string }) => o.id).sort(), ["flame", "multiattack"]);
+    const command = (ability: string) => ({
+      op: "monster", ability, actor: actor.id, target: guard.id,
+      version: b.version, cardVersion: b.turn.cardVersion,
+      ...(onBoard ? { boardVersion: b.boardVersion } : {}),
+    });
+    const fire = command("flame");
+    const before = await rolls();
+    await req("POST", ep, player, fire, 403);
+    await req("POST", ep, host, { ...fire, amount: 99 }, 400);
+    await req("POST", ep, host, command("custom"), 400);
+    await req("POST", ep, host, { ...fire, cardVersion: 0 }, 409);
+    if (onBoard) {
+      await req("POST", ep, host, { ...fire, boardVersion: undefined }, 409);
+      await req("POST", ep, host, { ...fire, boardVersion: b.boardVersion - 1 }, 409);
+    }
+    assert.deepEqual(await rolls(), before);
+    if (immune) {
+      b = await req("POST", ep, host, fire);
+    } else {
+      interrupt = actor.id;
+      await req("POST", ep, host, fire, 500);
+      assert.equal(interrupt, "");
+      const pending = await req("GET", ep, host);
+      assert.equal(pending.version, fire.version + 1);
+      assert.equal(pending.turn, undefined);
+      assert.equal((await sheet(actor.id)).values.monsterFlameReady, false);
+      assert.equal((await sheet(guard.id)).values.hp, guard.values.hp);
+      const committed = await rolls();
+      await req("POST", ep, host, fire, 409);
+      // A command at the latest version drains pending effects and requires a reread.
+      await req("POST", ep, host, { op: "next", version: pending.version }, 409);
+      b = await req("GET", ep, host);
+      assert.equal(b.current, actor.id);
+      assert.equal(b.version, pending.version);
+      assert.deepEqual(await rolls(), committed);
+    }
+    const fired = await rolls();
+    assert.equal(fired.length, before.length + 1);
+    const damage = fired.find((r: { id: string }) => !before.some((p: { id: string }) => p.id === r.id));
+    assert.equal(damage.expression, "3d6");
+    assert.equal((await sheet(guard.id)).values.hp, guard.values.hp - (immune ? 0 : 2 * damage.total));
+    const spent = await sheet(actor.id);
+    assert.equal(spent.version, fire.cardVersion + 1);
+    assert.equal(spent.values.monsterFlameReady, false);
+    assert.equal(spent.values.spentAction, true);
+    assert.equal(b.turn.attack, false);
+    await req("POST", ep, host, fire, 409);
+    await req("POST", ep, host, command("multiattack"), 409);
+    const pauseResume = async () => {
+      for (const paused of [true, false]) {
+        b = await req("POST", ep, host, { op: "pause", version: b.version, paused });
+        assert.equal(b.paused, paused);
+        assert.equal(b.current, actor.id);
+      }
+    };
+    await pauseResume();
+    assert.deepEqual(await rolls(), fired);
+    assert.equal((await sheet(actor.id)).version, spent.version);
+    const list = await req("GET", tp + "/sheets", player);
+    assert.equal(list.find((s: { id: string }) => s.id === hero.id).values.monsterFlame, true);
+    const npcs = list.filter((s: { id: string }) => s.id !== hero.id);
+    assert.deepEqual(new Set(npcs.map((s: { id: string }) => s.id)), new Set([actor.id, guard.id]));
+    const privateFields = /monsterActions|monsterFlame|monsterMultiattack|monsterDefenses|主持密记/;
+    assert.doesNotMatch(JSON.stringify(npcs), privateFields);
+    for (const url of [ep, `/sheets/${actor.id}`, `/sheets/${guard.id}`]) {
+      assert.doesNotMatch(JSON.stringify(await req("GET", url, player)), privateFields);
+    }
+    for (let i = 0; i < 3; i++) {
+      b = await req("POST", ep, host, { op: "next", version: b.version });
+      if (b.current === hero.id) {
+        const own = await req("GET", ep, player);
+        assert.equal(own.turn?.monsterActions, undefined);
+        await req("POST", ep, player, {
+          ...fire, actor: hero.id, version: own.version, cardVersion: b.turn.cardVersion,
+        }, 403);
+      }
+    }
+    assert.equal(b.current, actor.id);
+    const recharged = await rolls();
+    assert.equal(recharged.length, fired.length + 1);
+    const die = recharged.find((r: { id: string }) => !fired.some((p: { id: string }) => p.id === r.id));
+    assert.equal(die.expression, "1d6");
+    assert.equal((await sheet(actor.id)).values.monsterFlameReady, die.total >= 5);
+    await pauseResume();
+    assert.deepEqual(await rolls(), recharged);
+    const pair = command("multiattack");
+    b = await req("POST", ep, host, pair);
+    assert.equal(b.turn.cardVersion, pair.cardVersion + 1);
+    assert.equal(b.turn.action, false);
+    assert.equal(b.turn.attack, false);
+    const attacked = await rolls();
+    // The stunned guard gives both attacks advantage. There are two d20 per attack.
+    assert.equal(attacked.filter((r: { expression: string }) => r.expression === "1d20").length,
+      recharged.filter((r: { expression: string }) => r.expression === "1d20").length + 4);
+    await req("POST", ep, host, pair, 409);
+    assert.deepEqual(await rolls(), attacked);
+  }
+});
 
 test("DND-02 · 图鉴消息经宿主核对表单建卡，再按同版模板入桌", async (t) => {
   // Exercise the actual receiver and form, without importing the entire Web app into tsc.

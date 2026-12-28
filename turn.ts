@@ -2,6 +2,7 @@ import type { ModuleSheet } from "@agencyos/module-sdk";
 import { surprisedTurn, type Battle, type Fighter } from "./battle.js";
 import { cast, held, spellEffects, spellOptions } from "./combat-spells.js";
 import { canStrike, strike, weapon } from "./strikes.js";
+import { monsterOptions, useMonsterAction } from "./monster-actions.js";
 import { passives, talentOptions, useTalent } from "./talents.js";
 import { fail } from "./core.js";
 import type { Command } from "./encounter-api.js";
@@ -32,11 +33,13 @@ function available(t: Turn) {
   );
 }
 
-export function preview(t: Turn) {
+export function preview(t: Turn, host = false) {
   if (!available(t)) return;
   const { actor, card } = t;
+  const monsterActions = host && actor.npc ? monsterOptions(t) : [];
   return {
     actor: actor.id,
+    ...(monsterActions.length ? { monsterActions } : {}),
     cardVersion: card.version,
     action: !card.values.spentAction,
     attack: canStrike(t),
@@ -64,5 +67,6 @@ export function execute(t: Turn, cmd: TurnCommand) {
   if (!target || target.dead || !t.visible.has(target.id))
     fail("请选择可见的有效参战目标。");
   if (cmd.op === "strike") return strike(t, target);
+  if (cmd.op === "monster") return useMonsterAction(t, target, cmd.ability);
   return cast(t, target, cmd.spell, cmd.slot);
 }

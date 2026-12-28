@@ -4,7 +4,7 @@ import type { ModuleSheet } from "@agencyos/module-sdk";
 import { act } from "../automation.js";
 import { begin, type Fighter } from "../battle.js";
 import type { SpellEffect } from "../combat-spells.js";
-import { canStrike, dealDamage, strike, weapon } from "../strikes.js";
+import { canStrike, dealDamage, strike, strikePair, weapon } from "../strikes.js";
 import type { Turn } from "../turn.js";
 
 function setup(dice: number[], edition: "2014" | "2024" = "2024") {
@@ -96,6 +96,57 @@ function setup(dice: number[], edition: "2014" | "2024" = "2024") {
 }
 
 for (const edition of ["2014", "2024"] as const) {
+  test(`${edition}: a pair rolls independently but spends only one action and grants no extra attacks`, () => {
+    const { t, card, target, rolls } = setup([1, 15, 4], edition);
+    t.patch(card, { level: 20 });
+    let spent = 0;
+    const patch = t.patch;
+    t.patch = (sheet, values) => {
+      if (values.spentAction) spent++;
+      patch(sheet, values);
+    };
+    target.x = 2;
+    assert.throws(() => strikePair(t, target), /射程/);
+    target.x = 1;
+    strikePair(t, target);
+    assert.equal(spent, 1);
+    assert.equal(target.hp, 3);
+    assert.equal(canStrike(t), false);
+    assert.deepEqual(rolls, ["1d20", "1d20", "1d8"]);
+  });
+
+  test(`${edition}: a pair stops on knockout and cannot start from an extra attack`, () => {
+    const { t, card, target, rolls } = setup([1], edition);
+    t.patch(card, { level: 5 });
+    strike(t, target);
+    assert.equal(canStrike(t), true);
+    assert.throws(() => strikePair(t, target), /完整动作/);
+    const fresh = setup([15, 8], edition);
+    strikePair(fresh.t, fresh.target);
+    assert.equal(fresh.target.hp, 0);
+    assert.deepEqual(fresh.rolls, ["1d20", "1d8"]);
+    assert.deepEqual(rolls, ["1d20"]);
+  });
+
+  test(`${edition}: Hunter's Mark follows the weapon in 2014 and deals force in 2024`, () => {
+    const { t, target, victim, effect, b } = setup([15, 4, 3], edition);
+    target.npc = true;
+    t.patch(victim, {
+      monsterNpc: true,
+      monsterDefenses: [
+        { damageType: "slashing", effect: "immune" },
+        { damageType: "force", effect: "vulnerable" },
+      ],
+      monsterSecret: "DM_ONLY",
+    });
+    effect("mark", t.actor, target, true);
+    strike(t, target);
+    const damage = edition === "2014" ? 0 : 6;
+    assert.equal(victim.values.damage, damage);
+    assert.match(b.log.at(-1)!, new RegExp(`伤害 ${damage} 点`));
+    assert.doesNotMatch(b.log.join(""), /DM_ONLY|免疫|易伤|monsterDefenses/);
+  });
+
   test(`${edition}: a diagonal AC tie hits, absorbs temporary HP and consumes the action once`, () => {
     const { t, target, card, victim, rolls } = setup([10, 4], edition);
     t.patch(victim, { tempHp: 3 });
@@ -203,6 +254,43 @@ test("paladin radiant damage bypasses rage resistance", () => {
   assert.deepEqual(rolls, ["1d20", "1d8", "1d8"]);
   assert.equal(victim.values.damage, 8);
   assert.equal(target.hp, 4);
+});
+
+test("slashing and radiant defenses resolve before a single temp HP and concentration check", () => {
+  const { t, target, card, victim, rolls, effect, b } = setup([15, 4, 5, 20]);
+  target.npc = true;
+  t.patch(card, { classId: "paladin", level: 11 });
+  t.patch(victim, {
+    tempHp: 10,
+    monsterNpc: true,
+    monsterDefenses: [
+      { damageType: "slashing", effect: "resist" },
+      { damageType: "radiant", effect: "vulnerable" },
+    ],
+  });
+  effect("custom", target, target, true);
+  strike(t, target);
+  assert.equal(victim.values.tempHp, 0);
+  assert.equal(target.hp, 7);
+  assert.deepEqual(rolls, ["1d20", "1d8", "1d8", "1d20"]);
+  assert.match(b.log.join(""), /伤害 13 点.*维持专注/);
+});
+
+test("immunity skips all damage consequences; effective amounts include absorbed damage", () => {
+  const { t, target, victim, rolls, effect } = setup([20]);
+  target.npc = true;
+  t.patch(victim, {
+    tempHp: 10,
+    monsterNpc: true,
+    monsterDefenses: [{ damageType: "fire", effect: "immune" }],
+  });
+  effect("custom", target, target, true);
+  assert.equal(dealDamage(t, target, 15, true, undefined, "fire"), 0);
+  assert.equal(victim.values.tempHp, 10);
+  assert.deepEqual(rolls, []);
+  assert.equal(dealDamage(t, target, 7, false, undefined, "cold"), 7);
+  assert.equal(victim.values.tempHp, 3);
+  assert.deepEqual(rolls, ["1d20"]);
 });
 
 test("a critical sneak attack doubles the rogue's damage dice", () => {

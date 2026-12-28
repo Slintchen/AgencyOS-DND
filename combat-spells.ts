@@ -11,8 +11,9 @@ import {
   type Edition,
   type Values,
 } from "./core.js";
+import type { DamageType } from "./damage.js";
 import { abilityOf, bonuses, combatCost, examples, spellDice } from "./magic.js";
-import { dealDamage } from "./strikes.js";
+import { dealHit } from "./strikes.js";
 import { saveBonuses, spellBonuses } from "./talents.js";
 import type { Turn } from "./turn.js";
 import { health } from "./vitality.js";
@@ -57,6 +58,13 @@ function templateBook(edition: Edition) {
   return byName;
 }
 const templates = { "2014": templateBook("2014"), "2024": templateBook("2024") };
+const spellDamage: Partial<Record<string, DamageType>> = {
+  fireBolt: "fire",
+  fireball: "fire",
+  sacredFlame: "radiant",
+  guidingBolt: "radiant",
+  eldritchBlast: "force",
+};
 const kinds: Record<string, SpellEffect["kind"]> = {
   huntersMark: "mark",
   bless: "bless",
@@ -233,7 +241,7 @@ function d20(t: Turn, purpose: string, advantage: boolean, disadvantage: boolean
   return advantage ? Math.max(first, second) : Math.min(first, second);
 }
 
-function savingThrow(t: Turn, target: Fighter, a: Ability, dc: number, reason: string) {
+export function savingThrow(t: Turn, target: Fighter, a: Ability, dc: number, reason: string) {
   const v = t.cards.get(target.id)!.values;
   const purpose = `${target.name} · ${reason} · ${labels[a]}豁免`;
   const unable =
@@ -499,15 +507,21 @@ export function cast(t: Turn, target: Fighter, index: number, slot: number): voi
       if (saved || evaded) amount = Math.floor(amount / 2);
       if (spell.effect === "heal") heal(t, f, amount);
       else if (spell.effect !== "other") {
-        if (mark && spell.target === "attack")
-          amount += t.roll(
-            `${critical ? 2 : 1}d${ranger >= 20 ? 10 : 6}`,
-            `${actor.name} · 猎人印记`,
-          );
-        if (rows(t.cards.get(f.id)!.values, "conditions").some((r) => r.kind === "petrified"))
-          amount = Math.floor(amount / 2);
-        b.log.push(`${f.name} 受到 ${amount} 点法术伤害。`);
-        if (amount) dealDamage(t, f, amount, critical, rank);
+        const force =
+          mark && spell.target === "attack"
+            ? t.roll(`${critical ? 2 : 1}d${ranger >= 20 ? 10 : 6}`, `${actor.name} · 猎人印记`)
+            : 0;
+        dealHit(
+          t,
+          f,
+          [
+            { amount, type: spellDamage[id] },
+            { amount: force, type: "force" },
+          ],
+          critical,
+          rank,
+          (damage) => b.log.push(`${f.name} 受到 ${damage} 点法术伤害。`),
+        );
       }
       if (saved || !o.rounds || f.dead || (concentration && v.concentration !== o.name)) continue;
       if (kind === "hold") endConcentration(t, f);

@@ -76,6 +76,23 @@ function reader(id: string, host: boolean): SheetReader {
 }
 
 for (const year of ["2014", "2024"]) {
+  test(`${year}: SDK rejects unknown damage types and defense effects`, async () => {
+    const provider = monsterSheets();
+    const dm = reader("dm", true);
+    for (const [row, message] of [
+      [{ damageType: "Fire", effect: "immune" }, /monsterDefenses[\s\S]*damageType/],
+      [{ damageType: "fire", effect: "absorb" }, /monsterDefenses[\s\S]*effect/],
+    ] as const) {
+      await assert.rejects(
+        provider.create(dm, {
+          module: dnd5e.id, kind: `adventurer${year}`, name: "灯塔守卫",
+          values: { monsterNpc: true, monsterDefenses: [row] },
+        }),
+        { name: "ZodError", message },
+      );
+    }
+  });
+
   test(`${year}: SDK creates independent NPCs and protects template fields`, async () => {
     const provider = monsterSheets();
     const dm = reader("dm", true);
@@ -93,6 +110,10 @@ for (const year of ["2014", "2024"]) {
         damage: 5,
         conditions: [{ kind: "prone", notes: "摔倒" }],
         monsterRecharge: [{ name: "雾灯", ready: false }],
+        monsterMultiattack: true,
+        monsterFlame: true,
+        monsterFlameReady: false,
+        monsterDefenses: [{ damageType: "fire", effect: "immune" }],
         monsterActions: "暗号响起时点灯",
         spentAction: true,
         journal: "私人行程",
@@ -111,9 +132,19 @@ for (const year of ["2014", "2024"]) {
     const { view: b } = await provider.create(dm, copy("乙"));
     assert.notEqual(a.id, b.id);
     const ids = new Set([rows(source.values, "monsterRecharge")[0].id]);
+    const defenseIds = new Set([rows(source.values, "monsterDefenses")[0].id]);
+    assert.equal(source.values.monsterFlameReady, false);
     for (const { values } of [a, b]) {
       assert.equal(values.monsterTemplateId, source.id);
       assert.equal(values.monsterActions, source.values.monsterActions);
+      assert.equal(values.monsterMultiattack, true);
+      assert.equal(values.monsterFlame, true);
+      assert.equal(values.monsterFlameReady, true);
+      const defenses = rows(values, "monsterDefenses");
+      assert.equal(defenses.length, 1);
+      assert.equal(typeof defenses[0].id, "string");
+      assert.deepEqual(defenses[0], { id: defenses[0].id, damageType: "fire", effect: "immune" });
+      defenseIds.add(defenses[0].id);
       assert.deepEqual([values.spentAction, values.journal, values.gp], [false, "", 0]);
       assert.deepEqual([values.hp, values.hpMax, values.conditions], [18, 18, []]);
       const charges = rows(values, "monsterRecharge");
@@ -123,31 +154,46 @@ for (const year of ["2014", "2024"]) {
       ids.add(charges[0].id);
     }
     assert.equal(ids.size, 3);
+    assert.equal(defenseIds.size, 3);
     const replay = await provider.create(dm, request);
     assert.equal(replay.created, false);
     assert.equal(replay.view.id, a.id);
 
     const publicView = await provider.read(player, a.id);
     assert.equal(publicView.values.hp, 18);
-    for (const key of ["monsterTemplateId", "monsterRecharge", "monsterActions"]) {
+    for (const key of [
+      "monsterTemplateId", "monsterRecharge", "monsterActions", "monsterDefenses",
+      "monsterMultiattack", "monsterFlame", "monsterFlameReady",
+    ]) {
       assert.ok(!Object.hasOwn(publicView.values, key));
       assert.ok(!publicView.editable.includes(key));
     }
     assert.doesNotMatch(JSON.stringify(publicView), /雾灯|暗号响起时点灯/);
-    await assert.rejects(
-      provider.update(player, a.id, { values: { monsterRecharge: [] } }),
-      { code: "SHEET_FIELD_FORBIDDEN" },
-    );
+    for (const values of [
+      { monsterRecharge: [] }, { monsterDefenses: [] }, { monsterMultiattack: false },
+      { monsterFlame: false }, { monsterFlameReady: false },
+    ]) {
+      await assert.rejects(provider.update(player, a.id, { values }), { code: "SHEET_FIELD_FORBIDDEN" });
+    }
     const changed = await provider.update(dm, a.id, {
       version: a.version,
       values: {
         damage: 6,
         conditions: [{ kind: "stunned", notes: "" }],
-        monsterRecharge: [{ ...rows(a.values, "monsterRecharge")[0], ready: false }],
+        monsterFlameReady: false,
+        monsterDefenses: [{ ...rows(a.values, "monsterDefenses")[0], effect: "vulnerable" }],
       },
     });
     assert.deepEqual([changed.values.hp, changed.values.incapacitated], [12, true]);
-    assert.equal(rows(changed.values, "monsterRecharge")[0].ready, false);
+    assert.equal(rows(changed.values, "monsterDefenses")[0].effect, "vulnerable");
+    assert.equal(changed.values.monsterFlameReady, false);
+    assert.equal(rows(changed.values, "monsterRecharge")[0].ready, true);
+    const manual = await provider.update(dm, a.id, {
+      version: changed.version,
+      values: { monsterRecharge: [{ ...rows(a.values, "monsterRecharge")[0], ready: false }] },
+    });
+    assert.equal(rows(manual.values, "monsterRecharge")[0].ready, false);
+    assert.equal(manual.values.monsterFlameReady, false);
     assert.deepEqual((await provider.read(dm, b.id)).values, b.values);
     assert.deepEqual((await provider.read(dm, source.id)).values, source.values);
     await provider.update(dm, source.id, { values: { hpAdjustment: 10 } });
@@ -191,6 +237,12 @@ for (const year of ["2014", "2024"]) {
     for (const key of ["hpMax", "ac", "initiative", "walkFeet", "mainAttack", "level"])
       assert.equal(copy.values[key], npc.values[key]);
     assert.deepEqual(copy.values.monsterRecharge, []);
+    for (const { values } of [npc, copy]) {
+      assert.equal(values.monsterMultiattack, false);
+      assert.equal(values.monsterFlame, false);
+      assert.equal(values.monsterFlameReady, true);
+      assert.deepEqual(values.monsterDefenses, []);
+    }
     const [job] = rows(copy.values, "multiclass");
     assert.deepEqual([job.classId, job.level], ["wizard", 1]);
     assert.notEqual(job.id, rows(npc.values, "multiclass")[0].id);

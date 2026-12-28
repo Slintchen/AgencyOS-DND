@@ -24,8 +24,15 @@ const action = {
   actor: z.uuid(),
   cardVersion: version,
 };
+const monsterAbility = z.enum(["multiattack", "flame"]);
 const command = z.discriminatedUnion("op", [
   z.strictObject({ ...action, op: z.literal("strike"), target: z.uuid() }),
+  z.strictObject({
+    ...action,
+    op: z.literal("monster"),
+    ability: monsterAbility,
+    target: z.uuid(),
+  }),
   z.strictObject({
     ...action,
     op: z.literal("cast"),
@@ -81,6 +88,16 @@ const turn = z.strictObject({
   bonus: z.boolean(),
   reaction: z.boolean(),
   weapon: z.strictObject({ name: z.string(), range: count }),
+  monsterActions: z
+    .array(z.strictObject({
+      id: monsterAbility,
+      name: z.string(),
+      range: count,
+      available: z.boolean(),
+      description: z.string(),
+    }))
+    .max(2)
+    .optional(),
   targets: z.array(z.strictObject({ id: z.uuid(), feet: count })).max(40),
   spells: z
     .array(
@@ -190,7 +207,7 @@ export async function contract(): Promise<ModuleContract> {
     path,
     response: schema(response),
     description:
-      "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开。turn 仅供主持或当前玩家，距离单位英尺。strike/cast/talent 必须带当前 actor、cardVersion、version，绑定沙盘还须传 boardVersion。spell 是卡内从零起的索引，slot=0 自动。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。",
+      "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开。turn 仅供主持或当前玩家，距离单位英尺。strike/cast/talent/monster 必须带当前 actor、cardVersion、version，绑定沙盘还须传 boardVersion。monster 仅主持手动操作快速 NPC，传目标 target 和 turn.monsterActions 中的 ability 标识（multiattack 或 flame），伤害与防御由服务端计算。spell 是卡内从零起的索引，slot=0 自动。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。",
   };
   return {
     routes: [

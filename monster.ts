@@ -1,11 +1,13 @@
 import { ApiError, type ModuleSheet, type ModuleSheets } from "@agencyos/module-sdk";
 import { z } from "zod";
 import { abilities, rows, type Part } from "./core.js";
+import { damageTypes } from "./damage.js";
 
 // Allowlist the scalar parts of a quick NPC. Damage, turn costs, conditions,
 // journals and inventory belong to one creature.
 const templateFields = new Set([
   "monsterSource", "monsterCr", "monsterSenses", "monsterTraits", "monsterActions",
+  "monsterMultiattack", "monsterFlame",
   "species", "size", "background", "classId", "level", "subclass", "hpAdjustment", "diesAtZero",
   "speedOverride", "initiativeAdjustment", "initiativeTrained", "passiveAdjustment",
   "saveAdjustment", ...abilities, ...abilities.map((a) => `save_${a}`),
@@ -19,6 +21,7 @@ export type MonsterTemplate = Readonly<{
   stats: Readonly<Record<string, string | number | boolean>>;
   multiclass: readonly Readonly<{ classId: string; level: number }>[];
   recharge: readonly string[];
+  defenses: readonly Readonly<{ damageType: string; effect: string }>[];
 }>;
 
 export function monsterTemplate(card: ModuleSheet): MonsterTemplate {
@@ -33,12 +36,16 @@ export function monsterTemplate(card: ModuleSheet): MonsterTemplate {
     Object.freeze({ classId: String(classId), level: Number(level) }),
   );
   const recharge = rows(card.values, "monsterRecharge").map((row) => String(row.name));
+  const defenses = rows(card.values, "monsterDefenses").map(({ damageType, effect }) =>
+    Object.freeze({ damageType: String(damageType), effect: String(effect) }),
+  );
   return Object.freeze({
     id: card.id,
     kind: card.kind,
     stats: Object.freeze(stats),
     multiclass: Object.freeze(multiclass),
     recharge: Object.freeze(recharge),
+    defenses: Object.freeze(defenses),
   });
 }
 
@@ -58,6 +65,8 @@ export function monsterInstance(template: MonsterTemplate) {
       damage: 0,
       conditions: [],
       monsterRecharge: template.recharge.map((name) => ({ name, ready: true })),
+      monsterFlameReady: true,
+      monsterDefenses: template.defenses.map((row) => ({ ...row })),
     },
   };
 }
@@ -96,7 +105,7 @@ export function monster(): Part {
       {
         id: "monster",
         label: "怪物与快速 NPC",
-        hint: "本组仅卡主和可查看桌内秘密的人可见。快速卡按 1 级战士计算生命，改职业、等级或体质后请核对「生命上限总修正」。挑战等级仅作记录。NPC 自动攻击只用主手武器，特殊动作由主持裁定。",
+        hint: "本组仅卡主和可查看桌内秘密的人可见。快速卡按 1 级战士计算生命，改职业、等级或体质后请核对「生命上限总修正」。挑战等级和文字备注仅作记录。多重攻击与烈焰喷吐仅供主持操作快速 NPC。",
         fields: [
           { ...access, id: "monsterNpc", label: "快速 NPC 卡", type: "boolean" },
           {
@@ -118,6 +127,56 @@ export function monster(): Part {
             type: "text",
             multiline: true,
             maxLength: 1200,
+          },
+          {
+            ...access,
+            id: "monsterDefenses",
+            label: "伤害抗性、免疫与易伤",
+            hint: "仅快速 NPC 生效。同类伤害免疫优先，否则先抗性减半向下取整，再易伤翻倍。同效果不叠加。附带条件的防御请写入备注，由主持裁定。",
+            type: "list",
+            maxItems: Object.keys(damageTypes).length * 3,
+            item: [
+              {
+                id: "damageType",
+                label: "伤害类型",
+                type: "choice",
+                options: Object.entries(damageTypes).map(([value, label]) => ({ value, label })),
+              },
+              {
+                id: "effect",
+                label: "效果",
+                type: "choice",
+                options: [
+                  { value: "resist", label: "抗性" },
+                  { value: "immune", label: "免疫" },
+                  { value: "vulnerable", label: "易伤" },
+                ],
+              },
+            ],
+          },
+          {
+            ...access,
+            id: "monsterMultiattack",
+            label: "启用多重攻击",
+            hint: "消耗一个动作，用主手武器连续攻击同一敌人两次。目标倒下即停止。",
+            type: "boolean",
+            default: false,
+          },
+          {
+            ...access,
+            id: "monsterFlame",
+            label: "启用烈焰喷吐（充能 5–6）",
+            hint: "对 30 尺内一名敌人造成 3d6 火焰伤害，敏捷豁免 DC 13，成功伤害减半。",
+            type: "boolean",
+            default: false,
+          },
+          {
+            ...access,
+            id: "monsterFlameReady",
+            label: "烈焰喷吐可用",
+            hint: "新实例初始可用。使用后在自身回合开始时掷 1d6，掷出 5 或 6 恢复。与下方手动充能列表无关。",
+            type: "boolean",
+            default: true,
           },
           {
             ...access,

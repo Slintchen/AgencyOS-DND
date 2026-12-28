@@ -9,6 +9,7 @@ import {
   spellAttackBonus,
 } from "./combat-spells.js";
 import { fail, rows, signed } from "./core.js";
+import { damageTaken, type DamagePart, type DamageType } from "./damage.js";
 import { armorWeight, mainAttack } from "./gear.js";
 import { canAttack, onDefeat, takeAttack, weaponBonuses } from "./talents.js";
 import type { Turn } from "./turn.js";
@@ -70,26 +71,43 @@ export function canStrike(t: Turn): boolean {
   );
 }
 
-// Both spell damage and weapon damage use the same temporary HP, knockout,
-// death and concentration rules. A later hit must see the new values immediately.
 export function dealDamage(
   t: Turn,
   target: Fighter,
-  damage: number,
+  amount: number,
   critical: boolean,
   rank?: number,
-): void {
-  if (damage <= 0 || target.dead) return;
+  type?: DamageType,
+): number {
+  if (amount <= 0) return 0;
+  return dealHit(t, target, [{ amount, type }], critical, rank);
+}
+
+// Record one hit before its consequences. A later hit must see the updated
+// temporary HP, knockout, death and concentration state immediately.
+export function dealHit(
+  t: Turn,
+  target: Fighter,
+  parts: readonly DamagePart[],
+  critical: boolean,
+  rank?: number,
+  log?: (damage: number) => void,
+): number {
+  if (target.dead) return 0;
   const card = t.cards.get(target.id);
   if (!card) fail("找不到受伤者的参战卡。");
+  const damage = damageTaken(card.values, target.npc, parts);
+  log?.(damage);
+  if (!damage) return 0;
   const patch = impact(card.values, t.b.edition, damage, critical);
-  if (!patch) return;
+  if (!patch) return 0;
   const standing = target.hp > 0;
   t.patch(card, patch);
   const { hp, dead, incapacitated } = health(card.values, t.b.edition);
   Object.assign(target, { hp, dead, disabled: incapacitated });
   checkConcentration(t, target, damage);
   if (standing && !hp) onDefeat(t, target, rank);
+  return damage;
 }
 
 function attackType(t: Turn, id: string, gap: number) {
@@ -138,7 +156,7 @@ function attackRoll(
   return { face, text: `${style}［${first}、${second}］取 ${face}` };
 }
 
-export function strike(t: Turn, target: Fighter): void {
+function prepareStrike(t: Turn, target: Fighter) {
   const { actor, b, card } = t;
   const v = card.values;
   const other = t.cards.get(target.id);
@@ -159,8 +177,40 @@ export function strike(t: Turn, target: Fighter): void {
     !Number.isFinite(profile.die)
   )
     fail("请核对角色卡的武器和护甲等级。");
+  return { id, gap, other, profile, ac };
+}
 
+export function strike(t: Turn, target: Fighter): void {
+  const context = prepareStrike(t, target);
   takeAttack(t);
+  resolveStrike(t, target, context);
+}
+
+export function strikePair(t: Turn, target: Fighter): void {
+  const context = prepareStrike(t, target);
+  if (t.card.values.spentAction) fail("多重攻击需要一个完整动作。");
+  // Multiattack replaces the Attack action, not one of its extra attacks.
+  t.patch(t.card, { spentAction: true });
+  const talents = (t.b.talents ??= {});
+  talents[t.actor.id] = { ...talents[t.actor.id], attacked: true, extra: 0 };
+  resolveStrike(t, target, context);
+  if (target.hp > 0 && !target.dead) resolveStrike(t, target, context);
+}
+
+const weaponDamage: Partial<Record<string, DamageType>> = {
+  钝击: "bludgeoning",
+  穿刺: "piercing",
+  挥砍: "slashing",
+};
+
+function resolveStrike(
+  t: Turn,
+  target: Fighter,
+  context: ReturnType<typeof prepareStrike>,
+) {
+  const { actor, b, card } = t;
+  const v = card.values;
+  const { id, gap, other, profile, ac } = context;
   const type = attackType(t, id, gap);
   const bonuses = weaponBonuses(t, target, { ...type, die: profile.die });
   const fromGuide = guided(t, target);
@@ -237,13 +287,19 @@ export function strike(t: Turn, target: Fighter): void {
     0,
     base + profile.damage + extra.physical + (b.edition === "2014" ? mark : 0),
   );
-  const otherDamage = extra.other + (b.edition === "2024" ? mark : 0);
-  const petrified = foe.has("petrified");
-  const amount =
-    (bonuses.resist || petrified ? Math.floor(physical / 2) : physical) +
-    (petrified ? Math.floor(otherDamage / 2) : otherDamage);
-  note(
-    `${critical ? "重击" : "命中"}，${profile.damageType}${otherDamage ? "及附加" : ""}伤害 ${amount} 点`,
+  const force = b.edition === "2024" ? mark : 0;
+  const parts: DamagePart[] = [
+    {
+      amount: physical,
+      type: weaponDamage[profile.damageType],
+      resisted: bonuses.resist,
+    },
+    { amount: extra.other, type: "radiant" },
+    { amount: force, type: "force" },
+  ];
+  dealHit(t, target, parts, critical, undefined, (amount) =>
+    note(
+      `${critical ? "重击" : "命中"}，${profile.damageType}${extra.other || force ? "及附加" : ""}伤害 ${amount} 点`,
+    ),
   );
-  dealDamage(t, target, amount, critical);
 }

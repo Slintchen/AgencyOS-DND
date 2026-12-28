@@ -287,7 +287,7 @@ export function dnd5e() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.8.0",
+    version: "1.9.0",
     contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],
@@ -296,6 +296,8 @@ export function dnd5e() {
       `${id}.encounter-v1`,
       `${id}.turn-actions-v1`,
       `${id}.monster-templates-v1`,
+      `${id}.monster-actions-v1`,
+      `${id}.monster-defenses-v1`,
       `${id}.loot-v1`,
       `${id}.scenario-studio-v1`,
       `${id}.pixel-dungeon-v1`,
