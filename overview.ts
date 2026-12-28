@@ -16,7 +16,7 @@ function players(table: GenericTable, fighters: Roster) {
   return table.seats.filter((s) => cards.has(s.sheetId)).map((s) => s.userId);
 }
 
-function history(table: GenericTable, record: BattleSummary): BattleHistory {
+export function history(table: GenericTable, record: BattleSummary): BattleHistory {
   if (record.history)
     return { counts: record.history.counts ?? {}, limited: !!record.history.limited };
   // Before counters, only the last roster survived. Never infer a previous host

@@ -24,7 +24,8 @@ import {
   type Command,
   type RulingRecord,
 } from "./encounter-api.js";
-import { overview, startHistory, type BattleSummary } from "./overview.js";
+import { history, overview, startHistory, type BattleSummary } from "./overview.js";
+import { reinforce, resumeSuccessor, withdraw } from "./roster.js";
 import { act } from "./automation.js";
 import { battleBoard } from "./battle-board.js";
 import { fail, penalty, rows, type Edition } from "./core.js";
@@ -54,7 +55,7 @@ type State = {
   version: number;
   b: Battle;
   rulings?: RulingRecord[];
-  pendingRuling?: { record: RulingRecord; after: Battle };
+  pendingRuling?: { record: RulingRecord; after: Battle; cleanup?: boolean };
   pending?: Change[];
   _pendingDice?: DiceRollDoc[];
 };
@@ -247,6 +248,8 @@ export async function encounters(ctx: ModuleContext) {
             id: s.sheetId,
             name: cards.get(s.sheetId)!.name,
             npc: s.npc,
+            ...(b.current && b.paused && !state.pending?.length
+              ? { cardVersion: cards.get(s.sheetId)!.version } : {}),
             ...(snapshot && board.token(s.sheetId)
               ? { token: board.token(s.sheetId) }
               : {}),
@@ -258,6 +261,7 @@ export async function encounters(ctx: ModuleContext) {
         mode: b.mode,
         board: board.active,
         paused: !!b.paused,
+        ...(host && b.paused && b.pendingTurn ? { pendingTurn: b.pendingTurn } : {}),
         ...(snapshot && (host || turn)
           ? { boardVersion: snapshot.version }
           : {}),
@@ -282,6 +286,7 @@ export async function encounters(ctx: ModuleContext) {
             y,
             surprised,
             initiative,
+            firstRound,
             hp,
             dead,
             disabled,
@@ -297,6 +302,7 @@ export async function encounters(ctx: ModuleContext) {
                 : {}),
             surprised,
             initiative,
+            ...(firstRound !== undefined ? { firstRound } : {}),
             dead,
             disabled,
             ...(host || cards.get(id)?.ownerId === user.id ? { hp } : {}),
@@ -337,16 +343,22 @@ export async function encounters(ctx: ModuleContext) {
       )
         mismatch = true;
     }
-    // A ruling changes at most one card. Publish its battle snapshot only once
-    // that write is confirmed. A conflict leaves the pre-ruling battle paused.
+    // Ordinary rulings and reinforcements depend on a single confirmed write.
+    // Withdrawal can clear several concentrations: never roll back the roster
+    // after a partial cleanup or overwrite a concurrently edited sheet.
     const staged = state.pendingRuling;
     if (staged) {
+      const record: RulingRecord = {
+        ...staged.record,
+        status: mismatch ? "conflict" : "applied",
+      };
+      if (mismatch && staged.cleanup) record.summary += "；已退场，请核对专注清理冲突";
       const result = await collection.updateOne(
         { _id: table.id, version: state.version, "pending.0": { $exists: true } },
         {
           $unset: { pending: "", pendingRuling: "" },
-          ...(!mismatch ? { $set: { b: staged.after } } : {}),
-          $push: { rulings: { $each: [{ ...staged.record, status: mismatch ? "conflict" : "applied" }], $slice: -120 } },
+          ...(!mismatch || staged.cleanup ? { $set: { b: staged.after } } : {}),
+          $push: { rulings: { $each: [record], $slice: -120 } },
         },
       );
       ctx.tactical?.invalidate(table.id);
@@ -474,7 +486,10 @@ export async function encounters(ctx: ModuleContext) {
       endTurnSpells(turnFor(b));
       advance(b);
     }
-    const originalActor = b.current;
+    // A legacy record only has its last roster. Freeze that lower bound before
+    // editing it, without crediting another start to anyone.
+    const legacyHistory = !state.history && (cmd.op === "reinforce" || cmd.op === "withdraw")
+      ? history(table, state) : undefined;
     let drive = false;
     let ruling: RulingRecord | undefined;
     if (cmd.op === "narrate") {
@@ -533,11 +548,30 @@ export async function encounters(ctx: ModuleContext) {
         });
       drive = true;
     } else if (!wasRunning) fail("当前不在战斗中。");
-    else if (cmd.op === "rule") {
+    else if (cmd.op === "rule" || cmd.op === "reinforce" || cmd.op === "withdraw") {
       if (!b.paused) fail("请先暂停战斗，再进行主持裁定。");
+      const card = cards.get(cmd.target);
       if (cmd.boardVersion !== snapshot?.version || (board.active && !snapshot) ||
-          cards.get(cmd.target)?.version !== cmd.cardVersion) throw conflict();
-      const summary = applyRuling(turnFor(b, cmd.target), cmd.change);
+          !card || card.version !== cmd.cardVersion) throw conflict();
+      let summary: string;
+      if (cmd.op === "reinforce") {
+        if (board.active) {
+          if (cmd.x !== undefined || cmd.y !== undefined) fail("增援坐标由沙盘确定。");
+          const issue = board.issue([...b.fighters, { id: card.id }]);
+          if (issue) fail(issue);
+          for (const f of b.fighters) Object.assign(f, board.position(f));
+        }
+        summary = reinforce(b, {
+          id: card.id, name: card.name, npc: table.npcs.some((s) => s.sheetId === card.id),
+          initiative: cmd.initiative, faction: cmd.faction, surprised: false,
+          ...board.position({ id: card.id, x: cmd.x, y: cmd.y }), ...stats(card, b.edition),
+        });
+        patch(card, { initiativeRoll: cmd.initiative });
+      } else if (cmd.op === "withdraw") {
+        summary = withdraw(turnFor(b, cmd.target));
+      } else {
+        summary = applyRuling(turnFor(b, cmd.target), cmd.change);
+      }
       refresh(b, cards);
       ruling = {
         version: cmd.version + 1, round: b.round, hostId: user.id,
@@ -601,10 +635,14 @@ export async function encounters(ctx: ModuleContext) {
       );
     }
     if (drive && (cmd.op === "next" || cmd.op === "start")) enterTurn(b);
-    if (drive && cmd.op === "pause" && b.current && !takesTurn(turnFor(b).actor)) {
-      // A defeated NPC (unlike a dying PC) no longer has a turn to resume.
-      finishTurn(b);
-      enterTurn(b);
+    if (drive && cmd.op === "pause" && b.current) {
+      const pending = resumeSuccessor(b);
+      if (!takesTurn(turnFor(b).actor)) {
+        // A provisional successor never entered a turn, so it gets no end save.
+        if (pending) advance(b);
+        else finishTurn(b);
+        enterTurn(b);
+      } else if (pending) enterTurn(b);
     }
     if (drive && b.mode === "npc" && b.current) {
       b = await driver.drain<Battle, boolean>(b, {
@@ -634,11 +672,9 @@ export async function encounters(ctx: ModuleContext) {
       });
     }
     if (wasRunning && !b.current) {
+      delete b.pendingTurn;
       const remaining = b.fighters.find((f) => cards.has(f.id));
-      if (remaining && b.effects?.length)
-        clearSpells(
-          turnFor(b, cards.has(originalActor) ? originalActor : remaining.id),
-        );
+      if (remaining && b.effects?.length) clearSpells(turnFor(b, remaining.id));
       b.log.push(`战斗结束 · ${b.reason}`);
     }
     const removed = b.log.length - 120;
@@ -655,7 +691,9 @@ export async function encounters(ctx: ModuleContext) {
       b,
       pending: [...changes.values()],
     };
-    if (ruling && changes.size) next.pendingRuling = { record: ruling, after: b };
+    if (ruling && changes.size) next.pendingRuling = {
+      record: ruling, after: b, ...(cmd.op === "withdraw" ? { cleanup: true } : {}),
+    };
     // Rolls and patches are still only drafts. Reject a moved/disabled/new map
     // before the encounter CAS makes the result durable.
     if (
@@ -674,7 +712,7 @@ export async function encounters(ctx: ModuleContext) {
             // Only a committed start counts, in the same CAS as the battle itself.
             ...(cmd.op === "start"
               ? { history: startHistory(table, state, b.fighters) }
-              : {}),
+              : legacyHistory ? { history: legacyHistory } : {}),
           },
           $push: {
             _pendingDice: { $each: batch.drafts },
@@ -755,6 +793,9 @@ export async function encounters(ctx: ModuleContext) {
       if (!f) return;
       if (call.action === "beginTurn" || call.action === "rollInitiative")
         fail("战斗中由主持推进先攻，自动刷新回合。");
+      const combatAction = ["quickAttack", "weaponAttack", "castSpell", "spend"].includes(call.action);
+      if (combatAction && (f.firstRound ?? 1) > b.round)
+        fail("增援角色从下一轮开始行动或反应。");
       if (
         call.action === "spend" &&
         call.params.cost !== "spentReaction" &&
@@ -765,9 +806,7 @@ export async function encounters(ctx: ModuleContext) {
         surprisedTurn(b, f) &&
         b.fighters.indexOf(f) >=
           b.fighters.findIndex((a) => a.id === b.current) &&
-        ["quickAttack", "weaponAttack", "castSpell", "spend"].includes(
-          call.action,
-        )
+        combatAction
       )
         fail("2014：受突袭者首回合结束前无法行动或反应。");
     },

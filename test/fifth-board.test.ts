@@ -205,6 +205,29 @@ async function room(visibleTokens?: (id: string, user: string) => Promise<{
   };
 }
 
+test("Withdrawal cannot make historical names visible even when every remaining token is seen", async () => {
+  const { read, send, board } = await room(async () => ({ version: 4, ids: [pc] }));
+  await send(start);
+  await send({ op: "narrate", kind: "scene", text: "雾里传来脚步声" });
+  await send({ op: "pause", paused: true });
+  assert.match((await read()).log.join(""), /山猫/);
+  board.tokens[1].hidden = true;
+  await send({ op: "withdraw", target: npc, boardVersion: 4, cardVersion: 2, reason: "隐匿" });
+  const after = await read("player");
+  assert.deepEqual(after.fighters.map((f) => f.id), [pc]);
+  assert.match(after.log.join(""), /脚步声/);
+  assert.doesNotMatch(JSON.stringify(after), /山猫|隐匿|pendingTurn/);
+  const add = { op: "reinforce", target: npc, boardVersion: 4, cardVersion: 2,
+    faction: "敌方", initiative: 18, reason: "伏击" };
+  await assert.rejects(send(add), /隐藏/);
+  board.tokens[1].hidden = false;
+  board.tokens[1].scene = "other";
+  await assert.rejects(send(add), /同一场景/);
+  board.tokens[1].scene = "secret";
+  board.version++;
+  await assert.rejects(send(add), /进度已变化/);
+});
+
 test("Only the DM sees board squares; no manual position or stale coordinate fallback", async () => {
   const { board, read, send } = await room();
   const initial = await read();

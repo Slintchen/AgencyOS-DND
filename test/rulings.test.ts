@@ -4,6 +4,7 @@ import type { ModuleSheet } from "@agencyos/module-sdk";
 import { advance, begin, type Fighter } from "../battle.js";
 import { parseCommand } from "../encounter-api.js";
 import { applyRuling, matchesPatch } from "../rulings.js";
+import { reinforce, resumeSuccessor, withdraw } from "../roster.js";
 import type { Turn } from "../turn.js";
 import { health } from "../vitality.js";
 
@@ -64,6 +65,71 @@ function paused(edition: "2014" | "2024" = "2024"): Turn {
     roll: () => assert.fail("A ruling cannot roll dice"),
   };
 }
+
+test("Reinforcements join the next stable order without stealing turns or refreshing actions", () => {
+  const t = paused("2014");
+  const { b } = t;
+  const extra = { ...b.fighters[1], id: "丁", x: 8, initiative: 100 };
+  reinforce(b, extra);
+  assert.equal(b.fighters.at(-1)?.firstRound, 2);
+  assert.throws(() => reinforce(b, extra), /已经参战/);
+  assert.equal(t.card.values.spentAction, true);
+  for (const id of ["乙", "丙", "丁"]) {
+    advance(b);
+    assert.equal(b.current, id);
+  }
+  assert.equal(b.round, 2);
+});
+
+test("Paused withdrawals select one successor; defer the next round until resume", () => {
+  const t = paused();
+  const { b } = t;
+  advance(b);
+  const leave = () => withdraw({ ...t, actor: b.fighters.find((f) => f.id === b.current)! });
+  leave();
+  assert.equal(b.current, "丙");
+  assert.equal(b.pendingTurn, "next");
+  leave();
+  assert.equal(b.pendingTurn, "round");
+  assert.equal(b.round, 1);
+  assert.throws(leave, /最后一名玩家/);
+  reinforce(b, { ...t.actor, id: "丁", npc: true, x: 4, faction: "敌", initiative: 50 });
+  assert.ok(resumeSuccessor(b));
+  assert.equal(b.current, "丁");
+  assert.equal(resumeSuccessor(b), false);
+  assert.equal(b.round, 2);
+});
+
+test("Withdrawal prunes only related effects and flags and respects independent concentration edits", () => {
+  const t = paused();
+  const { b, cards } = t;
+  const effect = { name: "守护", kind: "bless" as const, concentration: true, expires: 10, dc: 12 };
+  b.effects = [
+    { ...effect, caster: "甲", target: "乙" }, { ...effect, caster: "甲", target: "丙" },
+    { ...effect, caster: "乙", target: "甲" }, { ...effect, caster: "丙", target: "乙" },
+  ];
+  b.talents = { 甲: { attacked: true }, 乙: { extra: 2 } };
+  b.spentSpell = "slot";
+  cards.get("丙")!.values.concentration = "另一法术";
+  withdraw({ ...t, actor: b.fighters[1] });
+  assert.equal(b.current, "甲");
+  assert.equal(b.spentSpell, "slot");
+  assert.deepEqual(b.talents, { 甲: { attacked: true } });
+  assert.deepEqual(b.effects, [{ ...effect, caster: "甲", target: "丙" }]);
+  assert.deepEqual([...cards.values()].map((c) => c.values.concentration), ["守护", "", "另一法术"]);
+});
+
+test("Roster changes require pause, valid placement, a living entrant and a free roster slot", () => {
+  const { b, actor } = paused();
+  const extra = { ...actor, id: "援军", x: 42 };
+  assert.throws(() => reinforce(b, { ...extra, dead: true }), /生命/);
+  assert.throws(() => reinforce(b, { ...extra, x: 1 }), /占用/);
+  b.paused = false;
+  assert.throws(() => reinforce(b, extra), /暂停/);
+  b.paused = true;
+  for (let x = 3; x < 40; x++) reinforce(b, { ...extra, id: String(x), x });
+  assert.throws(() => reinforce(b, extra), /40/);
+});
 
 test("Changing initiative cannot repeat or skip turns; ties preserve prior order", () => {
   const t = paused();

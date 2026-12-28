@@ -41,11 +41,18 @@ const rulingRecord = z.strictObject({
   status: z.enum(["applied", "conflict"]),
 });
 export type RulingRecord = z.infer<typeof rulingRecord>;
+const rosterChange = {
+  version, boardVersion: version.optional(), target: z.uuid(), cardVersion: version,
+  reason: z.string().trim().min(1).max(240),
+};
 const command = z.discriminatedUnion("op", [
   z.strictObject({
-    op: z.literal("rule"), version, boardVersion: version.optional(),
-    target: z.uuid(), cardVersion: version,
-    reason: z.string().trim().min(1).max(240), change: ruling,
+    ...rosterChange, op: z.literal("reinforce"), faction: placement.shape.faction,
+    initiative: z.int().min(-999).max(999), x: point.x.optional(), y: point.y.optional(),
+  }),
+  z.strictObject({ ...rosterChange, op: z.literal("withdraw") }),
+  z.strictObject({
+    ...rosterChange, op: z.literal("rule"), change: ruling,
   }),
   z.strictObject({ ...action, op: z.literal("strike"), target: z.uuid() }),
   z.strictObject({
@@ -152,6 +159,7 @@ const response = z.strictObject({
   version,
   rulings: z.array(rulingRecord).max(120).optional(),
   rulingPending: z.boolean().optional(),
+  pendingTurn: z.enum(["next", "round"]).optional(),
   turn: turn.optional(),
   mode,
   board: z.boolean(),
@@ -165,6 +173,7 @@ const response = z.strictObject({
   roster: z.array(
     z.strictObject({
       ...identity,
+      cardVersion: version.optional(),
       token: z
         .strictObject({
           x: point.x,
@@ -179,6 +188,7 @@ const response = z.strictObject({
     placement.extend({
       ...identity,
       initiative: z.int(),
+      firstRound: count.optional(),
       hp: z.int().optional(),
       rulingTarget: z.strictObject({
         cardVersion: version, hpMax: count, tempHp: count,
@@ -235,7 +245,8 @@ export async function contract(): Promise<ModuleContract> {
     response: schema(response),
     description:
       "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开。turn 仅供主持或当前玩家，距离单位英尺。strike/cast/talent/monster 必须带当前 actor、cardVersion、version，绑定沙盘还须传 boardVersion。monster 仅主持手动操作快速 NPC，传目标 target 和 turn.monsterActions 中的 ability 标识（multiattack 或 flame），伤害与防御由服务端计算。spell 是卡内从零起的索引，slot=0 自动。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。" +
-      "暂停期间仅主持可用 rule，传 target、rulingTarget.cardVersion、version、绑定时的 boardVersion、reason 和一项 change。生命与临时生命填最终值，解除状态用行号，先攻下轮重排，阵营只影响遭遇。rulings、rulingPending 和 rulingTarget 仅主持可见。",
+      "暂停期间仅主持可用 rule，传 target、rulingTarget.cardVersion、version、绑定时的 boardVersion、reason 和一项 change。生命与临时生命填最终值，解除状态用行号，先攻下轮重排，阵营只影响遭遇。rulings、rulingPending 和 rulingTarget 仅主持可见。" +
+      "暂停时主持可用 reinforce 增援或 withdraw 退场，传 target、roster 对应的 cardVersion、version、绑定时的 boardVersion 和 reason。增援另填 faction、initiative，无沙盘时必填 x、y；从 firstRound 开始行动。pendingTurn 表示退场后的接替者尚未开启回合，round 表示恢复时进入下一轮。",
   };
   return {
     routes: [

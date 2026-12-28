@@ -116,6 +116,150 @@ async function expedition(
   return { req, create, account, host, player, other, playerSight, deploy };
 }
 
+test("DND-06 · 双版增援与退场：重试、跨轮、专注冲突和名单隔离", async (t) => {
+  let interrupt = "", competing = "";
+  const { req, create, host, player, other, deploy } = await expedition(t, (id) => {
+    if (interrupt !== id) return;
+    interrupt = "";
+    throw new Error("lost reinforcement acknowledgement");
+  }, (id) => {
+    if (competing !== id) return false;
+    competing = "";
+    return true;
+  });
+  for (const year of ["2014", "2024"]) {
+    const mapped = year === "2014";
+    const hero = await create(year, player, "祭司", {
+      classId: "cleric", wis: 16, initiativeAdjustment: 50,
+    });
+    const ally = await create(year, other, "信使");
+    const guard = await create(year, host, "门卫", {
+      monsterNpc: true, monsterFlame: true, monsterFlameReady: false,
+    });
+    const table = await req("POST", "/tables", host, {
+      module: dnd5e.id, ruleSet: year, title: "城门增援",
+    }, 201);
+    const tp = `/tables/${table.id}`;
+    await req("POST", tp + "/join", player, { sheetId: hero.id });
+    await req("POST", tp + "/join", other, { sheetId: ally.id });
+    await req("POST", tp + "/sheets", host, { sheetId: guard.id });
+    if (mapped) await deploy(tp, [hero, guard, ally]);
+    await req("POST", tp + "/start", host, {});
+    await req("POST", `/sheets/${hero.id}/actions/addSpell`, player,
+      { tableId: table.id, params: { sample: "bless" } }, 201);
+    const ep = "/dnd5e" + tp + "/encounter";
+    const rolls = async () => (await req("GET", tp + "/rolls?limit=100", host)).items;
+    const read = () => req("GET", ep, host);
+    const sheet = () => req("GET", `/sheets/${hero.id}`, player);
+    const counts = () => Promise.all([host, player, other].map(async (token) =>
+      (await req("GET", "/dnd5e/overview", token)).battles));
+    let b = await req("POST", ep, host, {
+      version: 0, op: "start", mode: "manual",
+      fighters: [hero, guard].map(({ id }, x) => ({
+        id, ...(mapped ? {} : { x, y: 0 }), faction: x ? "守军" : "旅团", surprised: false,
+      })),
+    });
+    const send = async (body: object, status = 200) => {
+      const result = await req("POST", ep, host,
+        { version: b.version, boardVersion: b.boardVersion, ...body }, status);
+      if (status === 200) b = result;
+    };
+    const seat = (id: string) => b.roster.find((s: { id: string }) => s.id === id);
+    const reason = "暗号：城门已开";
+    const withdraw = (target: string) => ({ op: "withdraw", reason, target,
+      version: b.version, boardVersion: b.boardVersion, cardVersion: seat(target).cardVersion });
+    assert.equal(b.current, hero.id);
+    await send({ op: "cast", actor: hero.id, cardVersion: b.turn.cardVersion,
+      target: hero.id, spell: 0, slot: 1 });
+    assert.equal((await sheet()).values.concentration, "祝福术");
+    const beforeRolls = await rolls();
+    const beforeCounts = await counts();
+    const fields = { op: "reinforce", target: ally.id, reason, faction: "旅团", initiative: 99 };
+    await send({ ...fields, cardVersion: ally.version }, 409);
+    await send({ op: "pause", paused: true });
+    const add = { ...fields, version: b.version, boardVersion: b.boardVersion,
+      cardVersion: seat(ally.id).cardVersion, ...(mapped ? {} : { x: 2, y: 0 }) };
+    await req("POST", ep, other, add, 403);
+    await req("POST", ep, player, withdraw(hero.id), 403);
+    await send(withdraw(hero.id), 409);
+    await send({ ...add, reason: " " }, 400);
+    await send({ ...add, initiative: 1000 }, 400);
+    await send({ ...add, npc: true }, 400);
+    await send({ ...add, cardVersion: add.cardVersion + 1 }, 409);
+    await send({ ...add, target: randomUUID() }, 409);
+    await send({ ...add, x: 1, y: 0 }, 409);
+    if (mapped) {
+      await send({ ...add, boardVersion: undefined }, 409);
+      await send({ ...add, boardVersion: b.boardVersion - 1 }, 409);
+      interrupt = ally.id;
+      await send(add, 500);
+      assert.equal(interrupt, "");
+      b = await read();
+      assert.ok(b.rulingPending);
+      assert.equal(b.fighters.length, 2);
+      await send({ op: "pause", paused: true }, 409);
+      b = await read();
+    } else await send(add);
+    await send(add, 409);
+    assert.equal(b.fighters.length, 3);
+    assert.equal(b.fighters.at(-1).firstRound, 2);
+    assert.equal(b.current, hero.id);
+    assert.equal(seat(ally.id).cardVersion, add.cardVersion + 1);
+    await send({ ...fields, cardVersion: seat(ally.id).cardVersion, ...(mapped ? {} : { x: 3, y: 0 }) }, 409);
+    const leave = withdraw(hero.id);
+    if (!mapped) competing = hero.id;
+    await send(leave, mapped ? 200 : 409);
+    b = await read();
+    assert.equal(competing, "");
+    assert.equal(b.current, guard.id);
+    assert.equal(b.pendingTurn, "next");
+    assert.equal(b.rulings.length, 2);
+    assert.equal(b.rulings.at(-1).status, mapped ? "applied" : "conflict");
+    assert.equal(b.rulings.at(-1).reason, reason);
+    assert.equal(b.fighters.length, 2);
+    assert.ok(seat(hero.id));
+    if (mapped) assert.equal(seat(hero.id).token.x, 0);
+    const v = (await sheet()).values;
+    assert.equal(v.slotUsed1, 1);
+    assert.equal(v.concentration, mapped ? "" : "祝福术");
+    if (!mapped) {
+      assert.equal(v.tempHp, 8);
+      assert.match(b.rulings.at(-1).summary, /专注清理冲突/);
+    }
+    await send(leave, 409);
+    await send(withdraw(hero.id), 409);
+    assert.deepEqual(await rolls(), beforeRolls);
+    const publicView = await req("GET", ep, other);
+    assert.deepEqual(publicView.roster, []);
+    assert.doesNotMatch(JSON.stringify(publicView), /暗号|rulings|pendingTurn|清理冲突/);
+    await send({ op: "pause", paused: false });
+    assert.equal(b.current, guard.id);
+    assert.equal(b.pendingTurn, undefined);
+    const reaction = () => req("POST", `/sheets/${ally.id}/actions/spend`, other,
+      { tableId: table.id, params: { cost: "spentReaction" } }, 409);
+    assert.match((await reaction()).message, /增援/);
+    const afterRolls = await rolls();
+    assert.equal(afterRolls.length, beforeRolls.length + 1);
+    const charge = afterRolls.find((r: { id: string }) =>
+      !beforeRolls.some((p: { id: string }) => p.id === r.id));
+    assert.equal(charge.expression, "1d6");
+    await send({ op: "pause", paused: true });
+    await send({ op: "pause", paused: false });
+    assert.deepEqual(await rolls(), afterRolls);
+    await send({ op: "next" });
+    assert.equal(b.current, ally.id);
+    assert.equal(b.round, 2);
+    assert.equal(b.turn.effects.length, 0);
+    await send({ op: "pause", paused: true });
+    await send(withdraw(guard.id));
+    await send({ op: "pause", paused: false });
+    assert.equal(b.current, "");
+    assert.match(b.reason, /已无对立阵营/);
+    assert.deepEqual(await counts(), beforeCounts);
+    await req("POST", tp + "/end", host, {});
+  }
+});
+
 test("DND-05 · 双版暂停裁定、私有审计、写卡冲突与恢复", async (t) => {
   let interrupt = "", competing = "";
   const { req, create, host, player, other, deploy } = await expedition(t, (id) => {

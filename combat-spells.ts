@@ -202,6 +202,10 @@ function remove(t: Turn, expired: (e: SpellEffect) => boolean) {
   }
 }
 
+export function leaveSpells(t: Turn, id: string) {
+  remove(t, (e) => e.caster === id || e.target === id);
+}
+
 export function clearSpells(t: Turn) {
   remove(t, () => true);
   delete t.b.spentSpell;

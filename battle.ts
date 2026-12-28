@@ -10,6 +10,7 @@ export type Fighter = {
   y: number;
   surprised: boolean;
   initiative: number;
+  firstRound?: number;
   bonus: number;
   hp: number;
   dead: boolean;
@@ -25,6 +26,8 @@ export type Battle = {
   paused?: boolean;
   round: number;
   current: string;
+  // A withdrawal selects a successor while paused, without starting its turn.
+  pendingTurn?: "next" | "round";
   fighters: Fighter[];
   reason: string;
   log: string[];
@@ -107,7 +110,8 @@ export function advance(b: Battle): void {
   if (b.reason) return;
   const start = b.fighters.findIndex((f) => f.id === b.current);
   // A mid-round ruling changes scores, not this round's remaining turns.
-  const next = b.fighters.find((f, index) => index > start && takesTurn(f));
+  const next = b.fighters.find((f, index) =>
+    index > start && (f.firstRound ?? 1) <= b.round && takesTurn(f));
   if (next) {
     b.current = next.id;
     return;
