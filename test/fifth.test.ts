@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ModuleContext } from "@agencyos/module-sdk";
 import dnd5e from "../index.js";
 import { buildApp } from "@host/app";
+import { sheetTemplateOf } from "@host/sheets";
 
 async function expedition(t: TestContext) {
   assert.equal(dnd5e.id, "dnd5e");
@@ -79,6 +82,67 @@ async function expedition(t: TestContext) {
     );
   return { req, create, account, host, player, other, playerSight };
 }
+
+test("DND-02 · 图鉴消息经宿主核对表单建卡，再按同版模板入桌", async (t) => {
+  // Exercise the actual receiver and form, without importing the entire Web app into tsc.
+  const web = resolve(process.env.AGENCYOS_ROOT || "../AgencyOS", "apps/web/src/platform/dungeon");
+  const { archiveChannel } = await import(pathToFileURL(resolve(web, "archive/bridge.ts")).href);
+  const { monsterCard } = await import(pathToFileURL(resolve(web, "monsters/card.ts")).href);
+  const { archiveBridge } = await import(new URL("../card-library/archive.js", import.meta.url).href);
+  const module = { ...dnd5e, state: "running", sheets: sheetTemplateOf(dnd5e.sheets, true) };
+  const { req, host, create } = await expedition(t);
+  for (const year of ["2014", "2024"]) {
+    const old = year === "2014";
+    const source = old ? "MM" : "XMM";
+    const origin = "https://table.test";
+    const messages: unknown[] = [];
+    const frame = {
+      location: { origin, hash: `#archive=monster&edition=${year}&request=pick` },
+      parent: { postMessage(data: unknown, target: string) {
+        assert.equal(target, origin);
+        messages.push(data);
+      } },
+      document: { documentElement: { dataset: {} } },
+      addEventListener() {}, removeEventListener() {},
+    };
+    const picker = archiveBridge(frame);
+    const receive = archiveChannel(origin, frame, module.id, year, "pick", true);
+    const next = () => receive({ source: frame, origin, data: messages.shift() });
+    const unmount = picker.mount();
+    assert.equal(next().type, "ready");
+    const raw = {
+      source, edition: old ? "classic" : "one", hp: { average: old ? 9 : 18 },
+      ac: [{ ac: 13 }, { ac: 19, condition: "fog" }], speed: { walk: old ? 0 : 35, swim: 60 },
+      str: 8, dex: 15, con: old ? 7 : 13, int: 12, wis: 10, cha: 9, cr: old ? 0 : "1/2",
+      action: [{ name: "潮鸣", entries: ["不可传送的动作正文"] }],
+    };
+    assert.ok(picker.choose({ kind: "monster", name: "潮汐灯", edition: year, source, raw }));
+    const result = next();
+    unmount();
+    assert.equal(result.type, "pick");
+    const { source: book, ...fields } = result.monster;
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      ...fields, size: "medium", mainWeapon: "unarmed", initiativeAdjustment: 0,
+      senses: "", actions: "", traits: "", diesAtZero: "on",
+    })) form.set(key, String(value));
+    const body = monsterCard(module, year, form, book);
+    const base = await req("POST", "/sheets", host, body, 201);
+    const copy = await create(year, host, "潮汐灯乙", { monsterTemplateId: base.id });
+    for (const card of [base, copy]) {
+      const v = card.values;
+      assert.equal(card.kind, `adventurer${year}`);
+      assert.deepEqual([v.hp, v.ac, v.walkFeet, v.monsterSource, v.monsterCr],
+        [raw.hp.average, 13, raw.speed.walk, source, String(raw.cr)]);
+      assert.deepEqual([v.str, v.dex, v.con, v.int, v.wis, v.cha], [8, 15, raw.con, 12, 10, 9]);
+      assert.doesNotMatch(JSON.stringify(card), /潮鸣|不可传送的动作正文/);
+    }
+    const table = await req("POST", "/tables", host, {
+      module: module.id, ruleSet: year, title: "潮汐塔",
+    }, 201);
+    await req("POST", `/tables/${table.id}/sheets`, host, { sheetId: copy.id });
+  }
+});
 
 test("DND-01 · 两版均可用同一模板生成独立怪物，与旧 NPC 同桌开战", async (t) => {
   const { req, create, host, player } = await expedition(t);

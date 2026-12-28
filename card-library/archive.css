@@ -143,6 +143,26 @@
 :root[data-agency-archive] .wiki-reader-pane .detail-navigation {
   align-items: center;
 }
+:root[data-agency-archive="monster"] .archive-review {
+  background: var(--wiki-area);
+  color: var(--wiki-ink);
+  border-inline-start: 4px solid var(--dg-gold);
+  margin: 8px 0 14px;
+  padding: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+:root[data-agency-archive="monster"] .archive-review :is(p, ul) {
+  margin: 5px 0 9px;
+}
+:root[data-agency-archive="monster"] .archive-review ul {
+  padding-inline-start: 1.4em;
+}
+:root[data-agency-archive="monster"] .archive-pick:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 :root[data-agency-archive="monster"]
   .wiki-reader-pane
   :is(.wiki-reading-nav, .category-tabs, .global-search),

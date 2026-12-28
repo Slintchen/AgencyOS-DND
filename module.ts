@@ -287,7 +287,7 @@ export function dnd5e() {
   return defineModule<Instance>({
     id,
     name: "D&D · 远征手册",
-    version: "1.7.0",
+    version: "1.8.0",
     contract,
     sdk: "0.3.7",
     routePrefixes: [`/${id}`],

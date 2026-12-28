@@ -8,6 +8,7 @@ import {
   archiveRoute,
   forEdition,
   monsterStats,
+  reviewMonster,
 } from "../card-library/archive.js";
 
 // Only the shape and numerical data are needed here, not Wiki content.
@@ -185,6 +186,113 @@ test("unsupported and incomplete numerical blocks stay readable without invented
     assert.equal(monsterStats({ ...entry, ...patch }, "2024"), null);
 });
 
+test("DND-02 · reading a neutral book does not authorize guessing a printing", () => {
+  const neutral = { ...entry, edition: "both", source: "PORT" };
+  for (const [edition, printing] of [
+    ["2014", "classic"],
+    ["2024", "one"],
+  ]) {
+    assert.equal(forEdition(neutral, edition), true);
+    assert.equal(monsterStats(neutral, edition), null);
+    const proven = {
+      ...neutral,
+      raw: { ...entry.raw, edition: printing, source: "port" },
+    };
+    assert.deepEqual(monsterStats(proven, edition), {
+      ...stats,
+      source: "PORT",
+    });
+    assert.equal(
+      monsterStats(proven, edition === "2014" ? "2024" : "2014"),
+      null,
+    );
+  }
+  for (const source of [" mm ", "phb", "DMG", " ", "CUSTOM"])
+    assert.equal(monsterStats({ ...entry, source }, "2024"), null);
+});
+
+test("DND-02 · conflicting provenance and conditional or unresolved stats never leave the reader", () => {
+  const { bridge, events } = fixture();
+  for (const patch of [
+    { edition: "classic" },
+    { edition: "mystery" },
+    { source: "MM" },
+    { _copy: { name: "base" } },
+    { _mod: {} },
+    { ac: [{ ac: 18, condition: "fog" }, 13] },
+    { hp: { average: 7, special: "varies" } },
+    { speed: { walk: { number: 30, condition: "rain" } } },
+    { speed: { number: 30 } },
+    { speed: { fly: 30 } },
+  ]) {
+    const item = { ...entry, raw: { ...entry.raw, ...patch } };
+    assert.ok(reviewMonster(item, "2024").issues.length, JSON.stringify(patch));
+    assert.equal(bridge.choose(item), false);
+  }
+  assert.deepEqual(events, []);
+  const invalid = reviewMonster(
+    { ...entry, raw: { ...entry.raw, wis: null, ac: null } },
+    "2024",
+  );
+  assert.match(invalid.issues.join(), /护甲.*感知/);
+});
+
+test("DND-02 · review is pure and never sends names of abilities, notes, formulas or action bodies", () => {
+  const item = {
+    ...entry,
+    raw: {
+      ...entry.raw,
+      source: "xmm",
+      edition: "one",
+      speed: { walk: 0, swim: 30 },
+      cr: { cr: 0, lair: 1 },
+      ac: [12, { ac: 19, condition: "fog" }],
+      action: [{ name: "雾灯", entries: ["secret"] }, { name: "{@dice 2d6}" }],
+      reaction: [{ name: "返潮" }],
+      bonus: "secret",
+      resist: ["cold"],
+      legendary: Array.from({ length: 6 }, (_, i) => ({ name: `灯${i}` })),
+      spellcasting: [{ name: "<img>" }],
+      monsterTemplateId: "secret",
+      monsterNpc: true,
+    },
+  };
+  const before = structuredClone(item);
+  const review = reviewMonster(item, "2024");
+  assert.deepEqual(review.stats, { ...stats, speed: 0, cr: "0" });
+  for (const expected of [
+    "首项 AC",
+    "步行",
+    "基础 CR",
+    "抗性",
+    "雾灯",
+    "返潮",
+    "格式不明",
+    "传奇动作 6 项",
+    "请查原文",
+  ])
+    assert.ok(review.manual.join().includes(expected), expected);
+  assert.doesNotMatch(
+    JSON.stringify(review),
+    /secret|dice|img|灯4|monsterTemplateId/,
+  );
+  const { events, bridge } = fixture();
+  review.stats.hp = 999;
+  assert.ok(bridge.choose(item));
+  assert.deepEqual(events[0].data.monster, { ...stats, speed: 0, cr: "0" });
+  assert.doesNotMatch(JSON.stringify(events), /雾灯|返潮|secret|manual/);
+  assert.deepEqual(item, before);
+});
+
+test("DND-02 · missing actions and CR stay manual, never substitute a weapon or rating", () => {
+  const review = reviewMonster(
+    { ...entry, raw: { ...entry.raw, cr: undefined } },
+    "2024",
+  );
+  assert.deepEqual(review.stats, { ...stats, cr: "" });
+  assert.match(review.manual.join(), /CR 留空.*未列动作/);
+});
+
 test("the pinned upstream reader compiles separately with entries, books and adventures intact", async () => {
   const plugin = library();
   const read = (file) =>
@@ -204,6 +312,7 @@ test("the pinned upstream reader compiles separately with entries, books and adv
       assert.match(code, /archive\|\|viewer\?app:<EntryMenuProvider>/);
     }
     if (file === "src/wiki/WikiApp.tsx") {
+      assert.match(code, /archive\.picker && <MonsterReview/);
       assert.match(code, /archive\.choose\(detail\)/);
       assert.match(code, /await loadCatalog\(/);
       assert.doesNotMatch(

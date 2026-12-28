@@ -14,59 +14,179 @@ export function archiveRoute(hash) {
   };
 }
 
+const books = new Map([
+  ["MM", "2014"],
+  ["PHB", "2014"],
+  ["DMG", "2014"],
+  ["XMM", "2024"],
+  ["XPHB", "2024"],
+  ["XDMG", "2024"],
+]);
+const printings = new Map([
+  ["classic", "2014"],
+  ["经典", "2014"],
+  ["2014", "2014"],
+  ["one", "2024"],
+  ["一", "2024"],
+  ["2024", "2024"],
+]);
+const plain = (s, max) =>
+  typeof s === "string" &&
+  !!s.trim() &&
+  s.length <= max &&
+  !/[<>\p{Cc}\p{Cf}]/u.test(s);
+const sourceCode = (s) => (plain(s, 32) ? s.trim().toUpperCase() : "");
+const record = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+
 export function forEdition(entry, edition) {
   if (entry?.kind !== "monster" || !editions.includes(edition)) return false;
   // The generic reader treats monsters as system-neutral, even MM and XMM.
   // Normalized catalog entries retain the actual printing and source identity.
+  const book = books.get(sourceCode(entry.source));
   return (
     (entry.edition === "both" || entry.edition === edition) &&
-    (entry.source !== "MM" || edition === "2014") &&
-    (entry.source !== "XMM" || edition === "2024")
+    (!book || book === edition)
   );
 }
 
-const numberIn = (value, min, max) =>
-  Number.isInteger(value) && value >= min && value <= max;
-const plain = (s, max) =>
-  typeof s === "string" && s.length <= max && !/[<>\p{Cc}\p{Cf}]/u.test(s);
+function unconditional(value, key) {
+  if (!record(value)) return value;
+  if (value.condition != null || value.special != null || value.braces) return;
+  return value[key];
+}
+
+const actionGroups = [
+  ["action", "动作"],
+  ["bonus", "附赠动作"],
+  ["reaction", "反应"],
+  ["legendary", "传奇动作"],
+  ["mythic", "神话动作"],
+  ["spellcasting", "施法"],
+];
+
+function manualChecks(raw) {
+  const notes = [];
+  if (Array.isArray(raw.ac) && raw.ac.length > 1)
+    notes.push("只带入首项 AC，其他护甲状态请另行核对。");
+  if (record(raw.speed) && Object.keys(raw.speed).some((key) => key !== "walk"))
+    notes.push("只带入步行速度，其他移动方式和限制请另行核对。");
+  if (raw.cr == null || raw.cr === "") notes.push("未列挑战等级，CR 留空。");
+  if (record(raw.cr) && (raw.cr.lair != null || raw.cr.coven != null))
+    notes.push("只带入基础 CR，不计巢穴或集会。");
+  if (
+    raw.trait ||
+    raw.immune ||
+    raw.resist ||
+    raw.vulnerable ||
+    raw.conditionImmune
+  )
+    notes.push("特性、抗性、免疫和易伤不自动结算。");
+  if (raw.legendaryGroup || raw._legendaryGroup)
+    notes.push("巢穴和区域效果由主持裁定。");
+  for (const [key, label] of actionGroups) {
+    const items = raw[key];
+    if (items == null || (Array.isArray(items) && !items.length)) {
+      if (key === "action") notes.push("未列动作，请手动设定攻击方式。");
+      continue;
+    }
+    // Names are local hints only. Never interpret entries, tags or dice formulas.
+    if (!Array.isArray(items)) {
+      notes.push(`${label}格式不明，请对照原文。`);
+      continue;
+    }
+    const names = items
+      .slice(0, 4)
+      .map((item) =>
+        plain(item?.name, 48) && !/[{}]/.test(item.name)
+          ? item.name.trim()
+          : "请查原文",
+      );
+    notes.push(
+      `${label} ${items.length} 项：${names.join("、")}${items.length > 4 ? "…" : ""}`,
+    );
+  }
+  return notes;
+}
+
+// Reading a neutral entry is fine. Importing one requires positive evidence.
+export function reviewMonster(entry, edition) {
+  const issues = [];
+  const raw = entry?.raw;
+  const source = sourceCode(entry?.source);
+  const blocked = () => ({ edition, source, issues, stats: null, manual: [] });
+  if (!forEdition(entry, edition) || !record(raw)) {
+    issues.push("条目与本桌版次不符或缺少原始数据");
+    return blocked();
+  }
+  const printing = printings.get(raw.edition);
+  if (
+    (raw.edition != null && raw.edition !== "both" && printing !== edition) ||
+    (entry.edition === "both" && !books.has(source) && !printing)
+  )
+    issues.push("无法确认本桌版次或版次标记冲突");
+  // The reader substitutes CUSTOM if the original has no source.
+  if (
+    !source ||
+    source.length > 32 ||
+    (source === "CUSTOM" && !raw.source) ||
+    (raw.source !== undefined && sourceCode(raw.source) !== source)
+  )
+    issues.push("来源缺失或与原始记录不符");
+  if (raw._copy || raw._mod)
+    issues.push("模板引用尚未解析，请等资料加载完成后再试");
+  if (!plain(entry.name, 64)) issues.push("名称无效");
+
+  const hp = unconditional(raw.hp, "average");
+  const ac = unconditional(Array.isArray(raw.ac) ? raw.ac[0] : raw.ac, "ac");
+  const speed = unconditional(unconditional(raw.speed, "walk"), "number");
+  const rating = unconditional(raw.cr ?? "", "cr");
+  const cr = typeof rating === "number" ? String(rating) : rating;
+  if (
+    typeof cr !== "string" ||
+    cr.length > 12 ||
+    !/^(?:0|[1-9]\d*|1\/[248])?$/.test(cr)
+  )
+    issues.push("挑战等级格式无效");
+  const { str, dex, con, int, wis, cha } = raw;
+  for (const [label, value, min, max] of [
+    ["生命上限", hp, 1, 9999],
+    ["护甲 AC", ac, 1, 99],
+    ["步速", speed, 0, 999],
+    ["力量", str, 1, 30],
+    ["敏捷", dex, 1, 30],
+    ["体质", con, 1, 30],
+    ["智力", int, 1, 30],
+    ["感知", wis, 1, 30],
+    ["魅力", cha, 1, 30],
+  ]) {
+    if (!Number.isInteger(value) || value < min || value > max)
+      issues.push(`${label}需有无条件的整数值（${min}–${max}）`);
+  }
+  if (issues.length) return blocked();
+  return {
+    edition,
+    source,
+    issues,
+    stats: {
+      name: entry.name.trim(),
+      source,
+      cr,
+      hp,
+      ac,
+      speed,
+      str,
+      dex,
+      con,
+      int,
+      wis,
+      cha,
+    },
+    manual: manualChecks(raw),
+  };
+}
 
 export function monsterStats(entry, edition) {
-  if (!forEdition(entry, edition) || !entry.raw) return null;
-  const { name, source, raw } = entry;
-  const base = Array.isArray(raw.ac) ? raw.ac[0] : raw.ac;
-  const ac = base?.ac ?? base;
-  const hp = raw.hp?.average ?? raw.hp;
-  const walk = raw.speed?.walk ?? raw.speed;
-  const speed = walk?.number ?? walk;
-  const challenge = raw.cr?.cr ?? raw.cr ?? "";
-  const cr = typeof challenge === "number" ? String(challenge) : challenge;
-  const { str, dex, con, int, wis, cha } = raw;
-  if (
-    !plain(name, 64) ||
-    !name.trim() ||
-    !plain(source, 32) ||
-    !plain(cr, 12) ||
-    !/^(?:\d+|1\/[248])?$/.test(cr) ||
-    !numberIn(ac, 1, 99) ||
-    !numberIn(hp, 1, 9999) ||
-    !numberIn(speed, 0, 999) ||
-    ![str, dex, con, int, wis, cha].every((score) => numberIn(score, 1, 30))
-  )
-    return null;
-  return {
-    name: name.trim(),
-    source: source.trim(),
-    cr,
-    hp,
-    ac,
-    speed,
-    str,
-    dex,
-    con,
-    int,
-    wis,
-    cha,
-  };
+  return reviewMonster(entry, edition).stats;
 }
 
 // Only respond to the specific embedding that started this reader. A hash-only

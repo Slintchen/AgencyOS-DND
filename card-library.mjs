@@ -15,8 +15,25 @@ function reader(code) {
     `
 import './wiki.css';
 import '../../../card-library/archive.css';
-import {archiveBridge,forEdition,monsterStats} from '../../../card-library/archive.js';
+import {archiveBridge,forEdition,reviewMonster} from '../../../card-library/archive.js';
 const archive=archiveBridge(window);
+function MonsterReview({detail,choose}) {
+ const {stats,source,edition,issues,manual}=reviewMonster(detail,archive.edition);
+ return <section className="archive-review" aria-label="建卡核对">
+   <strong>{edition} 版 · {source || '来源不明'}</strong>
+   {stats ? <>
+     <p>带入：{stats.name} · CR {stats.cr || '未列'} · 生命 {stats.hp} · AC {stats.ac} · 步速 {stats.speed} 尺</p>
+     <p>力 {stats.str}　敏 {stats.dex}　体 {stats.con}　智 {stats.int}　感 {stats.wis}　魅 {stats.cha}</p>
+     <strong>主持核对 · 以下内容不带入</strong>
+     <ul>{manual.map(note=><li key={note}>{note}</li>)}</ul>
+     <p>下一步请核对体型、主手武器和先攻，按需手填感官、特性与动作。自动攻击只用主手武器。</p>
+     <button type="button" className="archive-pick" onClick={choose}>选用此怪物</button>
+   </> : <>
+     <p role="status">无法直接选用。请对照下方原文，用「自制 NPC」手动建卡。</p>
+     <ul>{issues.map(issue=><li key={issue}>{issue}</li>)}</ul>
+   </>}
+ </section>;
+}
 export default function WikiApp(){
  useLayoutEffect(archive.mount,[]);`,
   );
@@ -82,10 +99,13 @@ export default function WikiApp(){
   );
   replace(
     "<button onClick={()=>void copyLink()}>复制链接</button>",
-    `{archive.picker ? monsterStats(detail,archive.edition)
-    ? <button className="archive-pick" onClick={()=>{if(!archive.choose(detail))setNotice('选择请求已失效，请从桌内重新打开图鉴。');}}>选用此怪物</button>
-    : <span role="status">基础数值不完整，请手动创建。</span>
-    : <button onClick={()=>void copyLink()}>复制链接</button>}`,
+    `{!archive.picker && <button onClick={()=>void copyLink()}>复制链接</button>}`,
+  );
+  // Keep the review outside the sticky header so the source is still scrollable.
+  replace(
+    "<ContentBoundary key={`body:${detail.id}`}>",
+    `{archive.picker && <MonsterReview detail={detail} choose={()=>{if(!archive.choose(detail))setNotice('选择请求已失效，请从桌内重新打开图鉴。');}}/>}` +
+      "<ContentBoundary key={`body:${detail.id}`}>",
   );
   replace(
     "onClick={()=>history.back()}",
