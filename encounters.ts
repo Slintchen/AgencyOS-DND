@@ -12,6 +12,7 @@ import {
   begin,
   checkEnd,
   surprisedTurn,
+  takesTurn,
   type Battle,
   type Fighter,
 } from "./battle.js";
@@ -21,11 +22,13 @@ import {
   parseCommand,
   path,
   type Command,
+  type RulingRecord,
 } from "./encounter-api.js";
 import { overview, startHistory, type BattleSummary } from "./overview.js";
 import { act } from "./automation.js";
 import { battleBoard } from "./battle-board.js";
-import { fail, penalty, type Edition } from "./core.js";
+import { fail, penalty, rows, type Edition } from "./core.js";
+import { applyRuling, matchesPatch } from "./rulings.js";
 import { health } from "./vitality.js";
 import { execute, preview, type Turn } from "./turn.js";
 import {
@@ -50,6 +53,8 @@ type State = {
   history?: ReturnType<typeof startHistory>;
   version: number;
   b: Battle;
+  rulings?: RulingRecord[];
+  pendingRuling?: { record: RulingRecord; after: Battle };
   pending?: Change[];
   _pendingDice?: DiceRollDoc[];
 };
@@ -84,6 +89,14 @@ function stats(card: ModuleSheet, edition: Edition) {
     speed: Number(card.computed.walkFeet),
     bonus: Number(card.computed.initiative) - penalty(card.values, edition),
     exhausted: Number(card.values.exhaustion) > 0,
+  };
+}
+function rulingTarget(card: ModuleSheet, edition: Edition) {
+  return {
+    cardVersion: card.version,
+    hpMax: health(card.values, edition).hpMax,
+    tempHp: card.values.tempHp,
+    conditions: rows(card.values, "conditions").map(({ id, kind }) => ({ id, kind })),
   };
 }
 function seated(table: GenericTable) {
@@ -253,6 +266,8 @@ export async function encounters(ctx: ModuleContext) {
         round: b.round,
         current: !b.current || visible(b.current) ? b.current : "hidden",
         reason: b.reason,
+        ...(host && state.rulings ? { rulings: state.rulings } : {}),
+        ...(host && state.pendingRuling ? { rulingPending: true } : {}),
         log: host
           ? b.log
           : b.log.filter((_, i) => i >= publicFrom || b.narration?.includes(i)),
@@ -285,6 +300,9 @@ export async function encounters(ctx: ModuleContext) {
             dead,
             disabled,
             ...(host || cards.get(id)?.ownerId === user.id ? { hp } : {}),
+            ...(host && b.current && b.paused && !state.pending?.length && cards.has(id)
+              ? { rulingTarget: rulingTarget(cards.get(id)!, b.edition) }
+              : {}),
           }),
         ),
       },
@@ -314,9 +332,26 @@ export async function encounters(ctx: ModuleContext) {
       const latest = await ctx.sheets.get(change.id);
       if (
         !latest ||
-        !Object.entries(change.patch).every(([k, v]) => latest.values[k] === v)
+        (state.pendingRuling && latest.version !== change.version + 1) ||
+        !matchesPatch(latest.values, change.patch)
       )
         mismatch = true;
+    }
+    // A ruling changes at most one card. Publish its battle snapshot only once
+    // that write is confirmed. A conflict leaves the pre-ruling battle paused.
+    const staged = state.pendingRuling;
+    if (staged) {
+      const result = await collection.updateOne(
+        { _id: table.id, version: state.version, "pending.0": { $exists: true } },
+        {
+          $unset: { pending: "", pendingRuling: "" },
+          ...(!mismatch ? { $set: { b: staged.after } } : {}),
+          $push: { rulings: { $each: [{ ...staged.record, status: mismatch ? "conflict" : "applied" }], $slice: -120 } },
+        },
+      );
+      ctx.tactical?.invalidate(table.id);
+      if (mismatch || !result.matchedCount) throw conflict();
+      return;
     }
     if (mismatch) {
       state.b.mode = "manual";
@@ -339,7 +374,7 @@ export async function encounters(ctx: ModuleContext) {
       access: { host },
     } = await access(user, id);
     const action = "actor" in cmd ? cmd : undefined;
-    if (cmd.op === "monster" && !host) throw forbidden();
+    if ((cmd.op === "monster" || cmd.op === "rule") && !host) throw forbidden();
     if (
       action
         ? !controls(table, user, host, action.actor)
@@ -441,6 +476,7 @@ export async function encounters(ctx: ModuleContext) {
     }
     const originalActor = b.current;
     let drive = false;
+    let ruling: RulingRecord | undefined;
     if (cmd.op === "narrate") {
       const actor = host
         ? "主持"
@@ -497,7 +533,18 @@ export async function encounters(ctx: ModuleContext) {
         });
       drive = true;
     } else if (!wasRunning) fail("当前不在战斗中。");
-    else if (action) {
+    else if (cmd.op === "rule") {
+      if (!b.paused) fail("请先暂停战斗，再进行主持裁定。");
+      if (cmd.boardVersion !== snapshot?.version || (board.active && !snapshot) ||
+          cards.get(cmd.target)?.version !== cmd.cardVersion) throw conflict();
+      const summary = applyRuling(turnFor(b, cmd.target), cmd.change);
+      refresh(b, cards);
+      ruling = {
+        version: cmd.version + 1, round: b.round, hostId: user.id,
+        target: cmd.target, reason: cmd.reason, summary,
+        at: new Date().toISOString(), status: "applied",
+      };
+    } else if (action) {
       const seen = await sight(id, user, host, b, snapshot?.version);
       if (!seen.has(action.actor)) throw forbidden();
       execute(turnFor(b, action.actor, seen), action);
@@ -554,6 +601,11 @@ export async function encounters(ctx: ModuleContext) {
       );
     }
     if (drive && (cmd.op === "next" || cmd.op === "start")) enterTurn(b);
+    if (drive && cmd.op === "pause" && b.current && !takesTurn(turnFor(b).actor)) {
+      // A defeated NPC (unlike a dying PC) no longer has a turn to resume.
+      finishTurn(b);
+      enterTurn(b);
+    }
     if (drive && b.mode === "npc" && b.current) {
       b = await driver.drain<Battle, boolean>(b, {
         running: (s) =>
@@ -603,10 +655,11 @@ export async function encounters(ctx: ModuleContext) {
       b,
       pending: [...changes.values()],
     };
+    if (ruling && changes.size) next.pendingRuling = { record: ruling, after: b };
     // Rolls and patches are still only drafts. Reject a moved/disabled/new map
     // before the encounter CAS makes the result durable.
     if (
-      (drive || action || cmd.op === "position") &&
+      (drive || action || ruling || cmd.op === "position") &&
       (await readBoard(id))?.version !== snapshot?.version
     )
       throw conflict();
@@ -616,14 +669,19 @@ export async function encounters(ctx: ModuleContext) {
         {
           $set: {
             version: next.version,
-            b,
+            ...(next.pendingRuling ? { pendingRuling: next.pendingRuling } : { b }),
             pending: next.pending,
             // Only a committed start counts, in the same CAS as the battle itself.
             ...(cmd.op === "start"
               ? { history: startHistory(table, state, b.fighters) }
               : {}),
           },
-          $push: { _pendingDice: { $each: batch.drafts } },
+          $push: {
+            _pendingDice: { $each: batch.drafts },
+            ...(ruling && !next.pendingRuling
+              ? { rulings: { $each: [ruling], $slice: -120 } }
+              : {}),
+          },
         },
         { upsert: cmd.version === 0 },
       );

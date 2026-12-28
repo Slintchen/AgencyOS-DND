@@ -14,7 +14,7 @@ import {
 } from "./core.js";
 import { restoreMagic } from "./magic.js";
 
-const conditions: Record<string, string> = {
+export const conditions = {
   blinded: "目盲",
   charmed: "魅惑",
   deafened: "耳聋",
@@ -46,7 +46,7 @@ const notes = {
   type: "text",
   maxLength: 160,
 } as const;
-const disables = (name: unknown) =>
+export const disables = (name: unknown) =>
   ["incapacitated", "paralyzed", "petrified", "stunned", "unconscious"].includes(String(name));
 
 export function immobilized(v: Values, edition: Edition): boolean {
@@ -646,7 +646,7 @@ export function vitality(edition: Edition): Part {
               conditions: [...list, { kind: params.kind, notes: params.notes }],
               ...(stop ? { concentration: "" } : {}),
             },
-            message: `进入${conditions[String(params.kind)]}状态。${stop && v.concentration ? "专注结束。" : ""}`,
+            message: `进入${conditions[params.kind as keyof typeof conditions]}状态。${stop && v.concentration ? "专注结束。" : ""}`,
           };
         }
         case "removeCondition": {
@@ -655,7 +655,7 @@ export function vitality(edition: Edition): Part {
             patch: {
               conditions: rows(v, "conditions").filter((r) => r.id !== item.id),
             },
-            message: `移除一项${conditions[String(item.kind)]}状态。`,
+            message: `移除一项${conditions[item.kind as keyof typeof conditions]}状态。`,
           };
         }
         case "gainExhaustion": {

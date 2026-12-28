@@ -38,7 +38,7 @@ export type Battle = {
 
 // A downed PC still gets a turn for death saves. Keep even eliminated participants
 // on the roster so a last PC death and the initiative cursor remain observable.
-function takesTurn(f: Fighter): boolean {
+export function takesTurn(f: Fighter): boolean {
   return !f.dead && (!f.npc || f.hp > 0);
 }
 
@@ -106,14 +106,15 @@ export function advance(b: Battle): void {
   checkEnd(b);
   if (b.reason) return;
   const start = b.fighters.findIndex((f) => f.id === b.current);
-  const n = b.fighters.length;
-  for (let i = start + 1; i <= start + n; i++) {
-    const next = b.fighters[i % n];
-    if (!takesTurn(next)) continue;
-    if (i >= n) b.round++;
+  // A mid-round ruling changes scores, not this round's remaining turns.
+  const next = b.fighters.find((f, index) => index > start && takesTurn(f));
+  if (next) {
     b.current = next.id;
     return;
   }
+  b.round++;
+  b.fighters.sort((a, z) => z.initiative - a.initiative);
+  b.current = b.fighters.find(takesTurn)!.id;
 }
 
 export function chooseTarget(

@@ -1,5 +1,7 @@
 # Expedition Handbook · Rules attribution
 
+AgencyOS-DND contributors added paused encounter rulings, private DM records and version-checked recovery in version 1.10.0.
+
 AgencyOS-DND contributors added opt-in NPC multiattack, an original rechargeable fire attack and typed damage defenses in version 1.9.0. No monster stat blocks or rules catalogues are bundled.
 
 AgencyOS-DND contributors added edition and source checks, a numerical bestiary import preview and local DM review hints in version 1.8.0. No external bestiary is bundled.

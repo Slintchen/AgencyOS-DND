@@ -8,7 +8,11 @@ import dnd5e from "../index.js";
 import { buildApp } from "@host/app";
 import { sheetTemplateOf } from "@host/sheets";
 
-async function expedition(t: TestContext, afterWrite?: (id: string) => void) {
+async function expedition(
+  t: TestContext,
+  afterWrite?: (id: string) => void,
+  raceWrite?: (id: string) => boolean,
+) {
   assert.equal(dnd5e.id, "dnd5e");
   const dbName = `triangle_dnd5e_${randomUUID().replaceAll("-", "")}`;
   // Observe the host capability independently of the module's responses.
@@ -22,13 +26,15 @@ async function expedition(t: TestContext, afterWrite?: (id: string) => void) {
       register(ctx: ModuleContext) {
         const map = ctx.tactical;
         playerSight = !!map && "visibleTokens" in map && typeof map.visibleTokens === "function";
-        if (afterWrite) {
-          // Lose only the acknowledgement, not the SDK's actual versioned write.
+        if (afterWrite || raceWrite) {
+          // Exercise a real competing version or lose only the acknowledgement.
           const sheets = Object.create(ctx.sheets) as ModuleContext["sheets"];
           Object.defineProperty(sheets, "update", {
             value: async (...args: Parameters<typeof ctx.sheets.update>) => {
+              if (raceWrite?.(args[0]))
+                await ctx.sheets.update(args[0], { tempHp: 8 }, args[2]);
               const updated = await ctx.sheets.update(...args);
-              afterWrite(updated.id);
+              afterWrite?.(updated.id);
               return updated;
             },
           });
@@ -92,12 +98,167 @@ async function expedition(t: TestContext, afterWrite?: (id: string) => void) {
       { module: dnd5e.id, kind: `adventurer${year}`, name, values },
       201,
     );
-  return { req, create, account, host, player, other, playerSight };
+  const deploy = async (tp: string, lineup: { id: string }[]) => {
+    const path = tp + "/tactical";
+    let grid = await req("GET", path, host);
+    const change = async (action: object) => {
+      grid = await req("POST", path, host, { action, version: grid.version });
+    };
+    await change({ op: "settings", settings: { ...grid.settings, enabled: true } });
+    const blank = Array(65).fill(0);
+    await change({ op: "publish", scenes: [{
+      id: "bridge", name: "冰桥", width: 13, height: 5, ground: Array(65).fill(1),
+      rugs: blank, objects: blank, props: blank, blocked: blank,
+    }] });
+    for (const [x, fighter] of lineup.entries())
+      await change({ op: "deploy", scene: "bridge", id: fighter.id, x, y: 0 });
+  };
+  return { req, create, account, host, player, other, playerSight, deploy };
 }
+
+test("DND-05 · 双版暂停裁定、私有审计、写卡冲突与恢复", async (t) => {
+  let interrupt = "", competing = "";
+  const { req, create, host, player, other, deploy } = await expedition(t, (id) => {
+    if (id !== interrupt) return;
+    interrupt = "";
+    throw new Error("lost ruling acknowledgement");
+  }, (id) => {
+    if (id !== competing) return false;
+    competing = "";
+    return true;
+  });
+  for (const year of ["2014", "2024"]) {
+    const hero = await create(year, player, "先锋", { initiativeAdjustment: 0 });
+    const guard = await create(year, host, "守卫", {
+      initiativeAdjustment: 50, tempHp: 3, concentration: "守护",
+      conditions: [{ kind: "prone", notes: "陷阱密记" }],
+    });
+    const scout = await create(year, host, "斥候", { initiativeAdjustment: -30 });
+    const bench = await create(year, host, "候补");
+    const table = await req("POST", "/tables", host, {
+      module: dnd5e.id, ruleSet: year, title: "林间裁定",
+    }, 201);
+    const tp = `/tables/${table.id}`;
+    await req("POST", tp + "/join", player, { sheetId: hero.id });
+    for (const npc of [guard, scout, bench])
+      await req("POST", tp + "/sheets", host, { sheetId: npc.id });
+    const lineup = [guard, hero, scout];
+    const mapped = year === "2014";
+    if (mapped) await deploy(tp, lineup);
+    await req("POST", tp + "/start", host, {});
+    const ep = "/dnd5e" + tp + "/encounter";
+    const sheet = () => req("GET", `/sheets/${guard.id}`, host);
+    const rolls = () => req("GET", tp + "/rolls?limit=100", host);
+    let b = await req("POST", ep, host, {
+      version: 0, op: "start", mode: "manual",
+      fighters: lineup.map(({ id }, x) => ({
+        id, ...(mapped ? {} : { x, y: 0 }), faction: x === 1 ? "旅团" : "林卫", surprised: false,
+      })),
+    });
+    const target = (id = guard.id) => b.fighters.find((f: { id: string }) => f.id === id);
+    const send = async (payload: object) => {
+      b = await req("POST", ep, host, { version: b.version, ...payload });
+    };
+    const reason = "密令：门后机关";
+    const rule = (change: object, id = guard.id) => ({
+      op: "rule", version: b.version, boardVersion: b.boardVersion, target: id,
+      cardVersion: target(id).rulingTarget?.cardVersion ?? b.turn.cardVersion, reason, change,
+    });
+    assert.equal(b.current, guard.id);
+    const before = await rolls();
+    const hp = { kind: "hp", value: 2 };
+    await req("POST", ep, host, rule(hp), 409);
+    await send({ op: "pause", paused: true });
+    const original = rule(hp);
+    assert.equal(target().rulingTarget.hpMax, guard.values.hpMax);
+    for (const token of [player, other]) await req("POST", ep, token, original, 403);
+    await req("POST", ep, player, rule(hp, hero.id), 403);
+    await req("POST", ep, host, { ...original, target: bench.id, cardVersion: bench.version }, 409);
+    await req("POST", ep, host, { ...original, cardVersion: original.cardVersion - 1 }, 409);
+    await req("POST", ep, host, { ...original, reason: "  " }, 400);
+    await req("POST", ep, host, rule({ ...hp, dead: true }), 400);
+    await req("POST", ep, host, rule({ ...hp, value: guard.values.hpMax + 1 }), 409);
+    if (mapped) {
+      await req("POST", ep, host, { ...original, boardVersion: undefined }, 409);
+      await req("POST", ep, host, { ...original, boardVersion: b.boardVersion - 1 }, 409);
+    }
+    await send(original);
+    assert.equal(target().hp, 2);
+    assert.equal(target().rulingTarget.tempHp, 3);
+    assert.equal((await sheet()).values.hp, 2);
+    assert.equal(b.rulings.length, 1);
+    assert.equal(b.rulings[0].reason, reason);
+    await req("POST", ep, host, original, 409);
+    await send(rule({ kind: "tempHp", value: 5 }, hero.id));
+    assert.equal((await req("GET", `/sheets/${hero.id}`, player)).values.tempHp, 5);
+    const oldRow = target().rulingTarget.conditions[0].id;
+    interrupt = guard.id;
+    const append = rule({ kind: "addCondition", condition: "prone" });
+    await req("POST", ep, host, append, 500);
+    assert.equal(interrupt, "");
+    b = await req("GET", ep, host);
+    assert.equal(b.rulingPending, true);
+    assert.equal(target().rulingTarget, undefined);
+    assert.equal(b.rulings.length, 2);
+    await req("POST", ep, host, append, 409);
+    assert.doesNotMatch(JSON.stringify(await req("GET", ep, player)), /rulingPending|密令/);
+    await req("POST", ep, host, { op: "pause", paused: true, version: b.version }, 409);
+    b = await req("GET", ep, host);
+    assert.equal(b.paused, true);
+    assert.equal(b.rulings.length, 3);
+    assert.equal(b.rulings.at(-1).status, "applied");
+    const conditions = target().rulingTarget.conditions;
+    assert.equal(conditions.length, 2);
+    assert.notEqual(conditions[1].id, oldRow);
+    assert.equal((await sheet()).version, append.cardVersion + 1);
+    await send(rule({ kind: "removeCondition", rowId: conditions[1].id }));
+    assert.deepEqual((await sheet()).values.conditions, [{ id: oldRow, kind: "prone", notes: "陷阱密记" }]);
+    await req("POST", ep, host, rule({ kind: "removeCondition", rowId: conditions[1].id }), 409);
+    await send(rule({ kind: "addCondition", condition: "stunned" }));
+    assert.equal(target().disabled, true);
+    assert.equal((await sheet()).values.concentration, "");
+    const oldScore = target().initiative;
+    competing = guard.id;
+    await req("POST", ep, host, rule({ kind: "initiative", value: -80 }), 409);
+    assert.equal(competing, "");
+    b = await req("GET", ep, host);
+    assert.equal(b.rulings.at(-1).status, "conflict");
+    assert.equal(target().initiative, oldScore);
+    assert.equal(target().rulingTarget.tempHp, 8);
+    await send(rule({ kind: "initiative", value: -80 }));
+    assert.equal((await sheet()).values.initiativeRoll, -80);
+    assert.equal(b.fighters[0].id, guard.id);
+    const scoutVersion = target(scout.id).rulingTarget.cardVersion;
+    await send(rule({ kind: "faction", value: "游侠" }, scout.id));
+    assert.equal(target(scout.id).faction, "游侠");
+    assert.equal(target(scout.id).rulingTarget.cardVersion, scoutVersion);
+    assert.equal(b.rulings.length, 8);
+    assert.doesNotMatch(JSON.stringify(b.log), /密令|陷阱密记/);
+    const hidden = /rulings|rulingTarget|密令|陷阱密记|rulingPending/;
+    assert.doesNotMatch(JSON.stringify(await req("GET", ep, player)), hidden);
+    await send(rule({ kind: "hp", value: 0 }));
+    await send({ op: "pause", paused: false });
+    assert.equal(b.current, hero.id);
+    assert.equal(b.round, 1);
+    await send({ op: "next" });
+    assert.equal(b.current, scout.id);
+    await send({ op: "next" });
+    assert.equal(b.round, 2);
+    assert.equal(b.current, hero.id);
+    assert.equal(b.fighters.at(-1).id, guard.id);
+    assert.deepEqual(await rolls(), before);
+    await send({ op: "pause", paused: true });
+    await send(rule({ kind: "faction", value: "旅团" }, scout.id));
+    await send({ op: "pause", paused: false });
+    assert.equal(b.reason, "已无对立阵营");
+    assert.doesNotMatch(JSON.stringify(await req("GET", ep, player)), hidden);
+    await req("POST", tp + "/end", host, {});
+  }
+});
 
 test("DND-03/04 · 双版主持动作、防御、回合充能与重试隔离", async (t) => {
   let interrupt = "";
-  const { req, create, host, player } = await expedition(t, (id) => {
+  const { req, create, host, player, deploy } = await expedition(t, (id) => {
     if (id !== interrupt) return;
     interrupt = "";
     throw new Error("lost sheet update acknowledgement");
@@ -124,21 +285,7 @@ test("DND-03/04 · 双版主持动作、防御、回合充能与重试隔离", a
     for (const npc of [actor, guard]) await req("POST", tp + "/sheets", host, { sheetId: npc.id });
     const lineup = [actor, guard, hero];
     const onBoard = year === "2014";
-    if (onBoard) {
-      const path = tp + "/tactical";
-      let grid = await req("GET", path, host);
-      const change = async (action: object) => {
-        grid = await req("POST", path, host, { action, version: grid.version });
-      };
-      await change({ op: "settings", settings: { ...grid.settings, enabled: true } });
-      const blank = Array(65).fill(0);
-      await change({ op: "publish", scenes: [{
-        id: "bridge", name: "冰桥", width: 13, height: 5, ground: Array(65).fill(1),
-        rugs: blank, objects: blank, props: blank, blocked: blank,
-      }] });
-      for (const [x, npc] of lineup.entries())
-        await change({ op: "deploy", scene: "bridge", id: npc.id, x, y: 0 });
-    }
+    if (onBoard) await deploy(tp, lineup);
     await req("POST", tp + "/start", host, {});
     const ep = "/dnd5e" + tp + "/encounter";
     const sheet = (id: string) => req("GET", `/sheets/${id}`, host);
