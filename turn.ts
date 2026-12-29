@@ -5,6 +5,7 @@ import { canStrike, strike, weapon } from "./strikes.js";
 import { monsterOptions, useMonsterAction } from "./monster-actions.js";
 import { passives, talentOptions, useTalent } from "./talents.js";
 import { fail } from "./core.js";
+import { visibleTargets } from "./areas.js";
 import type { Command } from "./encounter-api.js";
 
 export type Turn = {
@@ -46,9 +47,7 @@ export function preview(t: Turn, host = false) {
     bonus: !card.values.spentBonus,
     reaction: !card.values.spentReaction,
     weapon: weapon(t),
-    targets: t.b.fighters
-      .filter((f) => !f.dead && t.visible.has(f.id))
-      .map((f) => ({
+    targets: visibleTargets(t).map((f) => ({
         id: f.id,
         feet: 5 * Math.max(Math.abs(f.x - actor.x), Math.abs(f.y - actor.y)),
       })),

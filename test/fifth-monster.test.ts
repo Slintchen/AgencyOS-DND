@@ -14,6 +14,8 @@ test("monster notes are private by default and do not add an executable action",
     monsterNpc: false,
     monsterTemplateId: "",
     monsterRecharge: [],
+    monsterLegendary: false,
+    monsterLair: false,
     monsterMultiattack: false,
     monsterFlame: false,
     monsterFlameReady: true,
@@ -57,6 +59,8 @@ for (const edition of ["2014", "2024"] as const) {
       ...defaults(monster()), ...monsterInstance(monsterTemplate(old)).values,
     };
     assert.equal(legacy.monsterMultiattack, false);
+    assert.equal(legacy.monsterLegendary, false);
+    assert.equal(legacy.monsterLair, false);
     assert.equal(legacy.monsterFlame, false);
     assert.equal(legacy.monsterFlameReady, true);
     assert.deepEqual(legacy.monsterDefenses, []);

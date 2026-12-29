@@ -82,6 +82,7 @@ const start = {
 type Board = Awaited<ReturnType<NonNullable<ModuleContext["tactical"]>["board"]>>;
 type Snapshot = {
   version: number;
+  advanced?: { difficulty: { estimateKey: string; canSettle: boolean; settled: boolean } };
   turn?: { actor: string; cardVersion: number; attack: boolean };
   board: boolean;
   paused: boolean;
@@ -196,6 +197,7 @@ async function room(visibleTokens?: (id: string, user: string) => Promise<{
   return {
     board,
     maps,
+    cards,
     effects,
     read: async (id = "dm") => (await get(req(id))).data,
     send: async (body: object, id = "dm") =>
@@ -204,6 +206,29 @@ async function room(visibleTokens?: (id: string, user: string) => Promise<{
       api.guard({ table, sheet: cards[0], action: "beginTurn" } as unknown as SheetActionCall),
   };
 }
+
+test("XP confirmation follows the refreshed end shown after an external sheet edit", async () => {
+  const { read, send, cards, effects } = await room();
+  const running = await send(start);
+  const settle = (view: Snapshot) => send({
+    op: "settleXp", boardVersion: view.boardVersion, estimateKey: view.advanced!.difficulty.estimateKey,
+    outcome: "victory", totalXp: 25, note: "核对战果", confirm: true,
+  });
+  await assert.rejects(settle(running), /结束战斗/);
+  const enemy = cards.find((c) => c.id === npc)!;
+  enemy.values.damage = 999;
+  enemy.version++;
+  const finished = await read();
+  assert.equal(finished.current, "");
+  assert.equal(finished.advanced!.difficulty.canSettle, true);
+  await assert.rejects(settle(running), /估算已变化/);
+  const before = { ...effects };
+  const settled = await settle(finished);
+  assert.equal(settled.advanced!.difficulty.settled, true);
+  assert.equal(settled.log.filter((line) => line.startsWith("战斗结束")).length, 1);
+  await assert.rejects(settle(settled), /已经确认/);
+  assert.deepEqual(effects, before);
+});
 
 test("Withdrawal cannot make historical names visible even when every remaining token is seen", async () => {
   const { read, send, board } = await room(async () => ({ version: 4, ids: [pc] }));

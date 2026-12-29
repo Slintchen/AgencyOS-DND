@@ -6,6 +6,7 @@ import type {
 } from "@agencyos/module-sdk";
 import { inspirationRoll, saveBonus, useInspiration } from "./checks.js";
 import { classLevel, classLevels } from "./classes.js";
+import { areaSides, falseLifeGrowth, spellProfiles } from "./spell-profiles.js";
 import {
   abilities,
   d20,
@@ -70,7 +71,7 @@ function casters(v: Values, edition: Edition) {
   );
 }
 
-function pools(v: Values, edition: Edition) {
+export function pools(v: Values, edition: Edition) {
   // Pact Magic has its own pool. With just one Spellcasting class, use its
   // normal table even on a multiclass card (e.g. 2014 paladin 3 / fighter 2).
   const jobs = casters(v, edition).filter(({ classId }) => classId !== "warlock");
@@ -281,7 +282,7 @@ const columns: SheetScalarField[] = [
   {
     id: "radius",
     type: "integer",
-    label: "半径（尺）· -1 自动，0 单体",
+    label: "半径 / 锥线长度 / 立方边长（尺）· -1 自动，0 单体",
     min: -1,
     max: 600,
     default: -1,
@@ -308,13 +309,14 @@ const columns: SheetScalarField[] = [
   {
     id: "side",
     type: "choice",
-    label: "作用对象",
+    label: "作用对象与形状（锥线从自身朝目标，其余以目标为中心）",
     options: [
       { value: "auto", label: "随示例 / 效果" },
       { value: "enemy", label: "敌方" },
       { value: "ally", label: "友方（含自己）" },
       { value: "self", label: "自身" },
       { value: "any", label: "不分敌我" },
+      ...areaSides.map(({ value, label }) => ({ value, label })),
     ],
   },
   {
@@ -455,6 +457,7 @@ export function examples(edition: Edition) {
       growth: 1,
       notes: "动作 · 150 尺 · 半径 20 尺 · 火焰；豁免成功减半",
     },
+    ...spellProfiles(edition),
   };
 }
 
@@ -604,7 +607,8 @@ async function cast(call: SheetActionCall, edition: Edition) {
     );
   } else if (spell.target !== "none")
     details.push(`目标进行${labels[spell.target as Ability]}豁免 DC ${spellDC}`);
-  const { count, bonus, effect, expression } = spellDice(v, spell, ability, rank, critical);
+  const { count, bonus: base, effect, expression } = spellDice(v, spell, ability, rank, critical);
+  const bonus = base + falseLifeGrowth(spell, edition, rank);
   if (!missed && (count || bonus)) {
     const dice = count ? (await call.roll(expression, { purpose: `法术${effect}` })).total : 0;
     const total = spell.effect === "other" ? dice + bonus : Math.max(0, dice + bonus);

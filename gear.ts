@@ -1,4 +1,5 @@
 import type { SheetActionCall, SheetNumberField, SheetScalarField } from "@agencyos/module-sdk";
+import { artifacts, changeGear, gearState, magicEffect } from "./artifacts.js";
 import { inspirationRoll, useInspiration } from "./checks.js";
 import { classLevel, classLevels, martialDie } from "./classes.js";
 import {
@@ -76,7 +77,7 @@ export function armorWeight(v: Values): ArmorWeight {
     : armors[String(v.armor ?? "none")].category;
 }
 
-function defense(v: Values, edition: Edition) {
+function defense(v: Values, edition: Edition, magicAC: number) {
   const armor = armors[String(v.armor)];
   const category = armorWeight(v);
   const notes: string[] = [];
@@ -106,9 +107,10 @@ function defense(v: Values, edition: Edition) {
   const shield = v.shield && (legacy || v.shieldTrained) ? 2 : 0;
   const bonus = Number(v.acBonus);
   return {
-    ac: ac + shield + bonus,
+    ac: ac + shield + bonus + magicAC,
     armorHint: [
       `${armor?.name ?? "自定防御"} ${ac}，盾 +${shield}，其他 ${signed(bonus)}`,
+      ...(magicAC ? [`内置装备 +${magicAC}`] : []),
       ...notes,
     ].join("；"),
   };
@@ -210,7 +212,7 @@ const legacyWeapons: Record<string, Weapon> = {
 
 const arsenal = (edition: Edition) => (edition === "2014" ? legacyWeapons : modernWeapons);
 
-function weaponProfile(v: Values, row: Values, edition: Edition) {
+function weaponProfile(v: Values, row: Values, edition: Edition, archery: number) {
   const weapon = arsenal(edition)[String(row.weapon)];
   const name = String(row.name ?? "").trim() || weapon?.name || "自定武器";
   const martialArts =
@@ -220,9 +222,13 @@ function weaponProfile(v: Values, row: Values, edition: Edition) {
     preferred === "finesse" ? (Number(v.dex) > Number(v.str) ? "dex" : "str") : preferred;
   const ability = !row.ability || row.ability === "auto" ? auto : (row.ability as Ability);
   const modifier = mod(v, ability);
+  const bow = row.weapon === "longbow" || row.weapon === "shortbow" ? archery : 0;
   const hit =
-    modifier + (row.proficient ? pb(v) : 0) + Number(row.hitBonus ?? 0) - penalty(v, edition);
-  const damage = modifier + Number(row.damageBonus ?? 0);
+    modifier +
+    (row.proficient || bow ? pb(v) : 0) +
+    Number(row.hitBonus ?? 0) -
+    penalty(v, edition);
+  const damage = modifier + Number(row.damageBonus ?? 0) + bow;
   const die = martialArts
     ? martialDie(v, edition)
     : row.twoHands && weapon?.versatile
@@ -277,27 +283,30 @@ function weaponProfile(v: Values, row: Values, edition: Edition) {
   };
 }
 
-function mainHand(v: Values) {
+function mainHand(v: Values, enhancement: number) {
   return {
     weapon: v.mainWeapon,
     proficient: v.mainProficient,
     mastered: v.mainMastered,
     twoHands: v.mainTwoHands,
-    hitBonus: v.mainMagic,
-    damageBonus: v.mainMagic,
+    hitBonus: enhancement || v.mainMagic,
+    damageBonus: enhancement || v.mainMagic,
   };
 }
 
 export function mainAttack(v: Values, edition: Edition) {
-  return weaponProfile(v, mainHand(v), edition);
+  const magic = artifacts(v, edition, armorWeight(v) === "none");
+  return weaponProfile(v, mainHand(v, magic.weapon), edition, magic.archery);
 }
 
-async function strike(call: SheetActionCall, edition: Edition, row: Values) {
+async function strike(call: SheetActionCall, edition: Edition, backup?: Values) {
   const {
     params,
     sheet: { values: v },
   } = call;
-  const profile = weaponProfile(v, row, edition);
+  const magic = artifacts(v, edition, armorWeight(v) === "none");
+  const row = backup ?? mainHand(v, magic.weapon);
+  const profile = weaponProfile(v, row, edition, magic.archery);
   const { name, hit, damage, modifier, count, die, damageType, notes } = profile;
   const bonus = Number(params.bonus ?? 0);
   if (call.action === "quickAttack" || call.action === "weaponAttack") {
@@ -366,9 +375,12 @@ function useItem(v: Values, item: Values, amount: number) {
   const entry = inventory.find((row) => row.id === item.id);
   if (!entry || Number(entry.quantity) < amount) fail("该物品数量不足，请检查背包。");
   const quantity = Number(entry.quantity) - amount;
+  const used: Record<string, unknown> = { ...entry, quantity };
+  if (!quantity && entry.attuned) used.attuned = false;
+  if (!quantity && entry.equipped) used.equipped = false;
   return {
     patch: {
-      inventory: inventory.map((row) => (row === entry ? { ...row, quantity } : row)),
+      inventory: inventory.map((row) => (row === entry ? used : row)),
     },
     message: `消耗 ${String(entry.name).trim() || "物品"} × ${amount}，剩余 ${quantity}`,
   };
@@ -382,7 +394,7 @@ const sizeFactors: Record<string, number> = {
   huge: 4,
   gargantuan: 8,
 };
-function load(v: Values, edition: Edition) {
+function load(v: Values, edition: Edition, magicHint: string) {
   const catalog = arsenal(edition);
   const armor = armors[String(v.armor)]?.lb ?? Number(v.customArmorLb);
   const equipment = armor + (v.shield ? 6 : 0) + catalog[String(v.mainWeapon)].lb;
@@ -391,7 +403,6 @@ function load(v: Values, edition: Edition) {
     0,
   );
   const items = rows(v, "inventory");
-  const attuned = items.filter((item) => item.attuned && Number(item.quantity) > 0).length;
   const pack = items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.lb), 0);
   const purse = coins.reduce((n, { id }) => n + Number(v[id]), 0) / 50;
   const carried = Math.round((equipment + backup + pack + purse) * 1000) / 1000;
@@ -407,7 +418,7 @@ function load(v: Values, edition: Edition) {
       : carried > capacity
         ? "超出承载，若改为推拉请手调速度至 5 尺或更低"
         : `尚可携带 ${Math.round((capacity - carried) * 1000) / 1000} 磅`;
-  const loadHint = `${weightHint}；已同调 ${attuned}/3${attuned > 3 ? "，请确认额外名额" : ""}`;
+  const loadHint = `${weightHint}；${magicHint}`;
   return { carried, capacity, loadHint, goldValue: wealth(v) / 100 };
 }
 
@@ -638,7 +649,7 @@ export function gear(edition: Edition): Part {
       {
         id: "pack",
         label: "物品、钱币与负重",
-        hint: "负重包含已登记的防具、盾、主手、其他武器、背包与钱币（50 枚一磅），不要重复登记。物品按行消耗，数量归零后保留。同调物品每件单独一行。收入直接改钱币；支付默认只扣指定面额。",
+        hint: "负重含防具、盾、主手、其他武器、背包与钱币（50 枚一磅）。装备单件一行，显式选择效果再装备；当前武器、防具和盾的强化请填零重，勿重复手加。未建模效果交主持裁定。物品按行消耗，数量归零后保留。收入直接改钱币；支付默认只扣指定面额。",
         fields: [
           {
             id: "inventory",
@@ -650,6 +661,8 @@ export function gear(edition: Edition): Part {
               { id: "name", label: "名称", type: "text", maxLength: 60 },
               integer("quantity", "数量", 0, coinLimit, 1),
               pound,
+              magicEffect,
+              { id: "equipped", label: "已装备", type: "boolean" },
               { id: "attuned", label: "已同调", type: "boolean" },
               {
                 id: "note",
@@ -689,7 +702,7 @@ export function gear(edition: Edition): Part {
             max: 1_000_000,
             edit: "both",
           },
-          { id: "loadHint", label: "负重提示", type: "text", computed: true },
+          { id: "loadHint", label: "负重、同调与装备效果", type: "text", computed: true },
         ],
       },
     ],
@@ -729,6 +742,7 @@ export function gear(edition: Edition): Part {
         run: "both",
         params: [quantity],
       },
+      gearState,
       {
         id: "pay",
         label: "支付钱币",
@@ -752,10 +766,11 @@ export function gear(edition: Edition): Part {
       },
     ],
     compute(v) {
+      const magic = artifacts(v, edition, armorWeight(v) === "none");
       return {
-        ...defense(v, edition),
-        ...load(v, edition),
-        mainAttack: weaponProfile(v, mainHand(v), edition).summary,
+        ...defense(v, edition, magic.ac),
+        ...load(v, edition, magic.hint),
+        mainAttack: weaponProfile(v, mainHand(v, magic.weapon), edition, magic.archery).summary,
       };
     },
     async run(call) {
@@ -763,7 +778,7 @@ export function gear(edition: Edition): Part {
       switch (call.action) {
         case "quickAttack":
         case "quickDamage":
-          return strike(call, edition, mainHand(v));
+          return strike(call, edition);
         case "weaponAttack":
         case "weaponDamage":
           return strike(call, edition, call.item ?? fail("请选择武器。"));
@@ -771,6 +786,8 @@ export function gear(edition: Edition): Part {
           return pay(v, call.params);
         case "useItem":
           return useItem(v, call.item ?? fail("请选择物品。"), Number(call.params.amount));
+        case "gearState":
+          return changeGear(v, call.item?.id, call.params.op);
         default:
           throw new Error(`Unknown gear action: ${call.action}`);
       }

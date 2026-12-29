@@ -1,5 +1,9 @@
 import type { SpellEffect } from "./combat-spells.js";
 import type { TalentState } from "./talents.js";
+import type { LegendaryState } from "./legendary.js";
+import type { StrategyState } from "./strategy.js";
+import type { Summon } from "./summons.js";
+import type { XpRecord } from "./difficulty.js";
 
 export type Fighter = {
   id: string;
@@ -36,6 +40,11 @@ export type Battle = {
   publicFrom?: number;
   effects?: SpellEffect[];
   talents?: TalentState;
+  summons?: Summon[];
+  legendary?: LegendaryState;
+  strategy?: StrategyState;
+  xpLedger?: XpRecord[];
+  xpSettled?: boolean;
   spentSpell?: "bonus" | "slot" | "both" | "cantrip";
 };
 

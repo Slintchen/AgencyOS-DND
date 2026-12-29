@@ -7,7 +7,7 @@ import { damageTypes } from "./damage.js";
 // journals and inventory belong to one creature.
 const templateFields = new Set([
   "monsterSource", "monsterCr", "monsterSenses", "monsterTraits", "monsterActions",
-  "monsterMultiattack", "monsterFlame",
+  "monsterMultiattack", "monsterFlame", "monsterLegendary", "monsterLair",
   "species", "size", "background", "classId", "level", "subclass", "hpAdjustment", "diesAtZero",
   "speedOverride", "initiativeAdjustment", "initiativeTrained", "passiveAdjustment",
   "saveAdjustment", ...abilities, ...abilities.map((a) => `save_${a}`),
@@ -105,7 +105,7 @@ export function monster(): Part {
       {
         id: "monster",
         label: "怪物与快速 NPC",
-        hint: "本组仅卡主和可查看桌内秘密的人可见。快速卡按 1 级战士计算生命，改职业、等级或体质后请核对「生命上限总修正」。挑战等级和文字备注仅作记录。多重攻击与烈焰喷吐仅供主持操作快速 NPC。",
+        hint: "本组仅卡主和可查看桌内秘密的人可见。快速卡按 1 级战士计算生命，改职业、等级或体质后请核对「生命上限总修正」。标准挑战等级用于估算经验，文字备注只作记录。怪物动作仅供主持操作快速 NPC。",
         fields: [
           { ...access, id: "monsterNpc", label: "快速 NPC 卡", type: "boolean" },
           {
@@ -153,6 +153,22 @@ export function monster(): Part {
                 ],
               },
             ],
+          },
+          {
+            ...access,
+            id: "monsterLegendary",
+            label: "启用传奇动作 · 雷击",
+            hint: "手动模式，其他角色回合内限一次，每轮最多两次。30 尺内单敌，2d6 闪电伤害，敏捷豁免 DC 13 成功减半。",
+            type: "boolean",
+            default: false,
+          },
+          {
+            ...access,
+            id: "monsterLair",
+            label: "启用巢穴动作 · 地裂",
+            hint: "手动模式，其他角色回合内触发，每轮一次。60 尺内单敌，2d6 钝击伤害，力量豁免 DC 13 成功减半。",
+            type: "boolean",
+            default: false,
           },
           {
             ...access,

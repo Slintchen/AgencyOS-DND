@@ -3,6 +3,11 @@ import { ApiError, type ModuleContract } from "@agencyos/module-sdk";
 import { archiveRoutes } from "./private-card.js";
 import { lootRoutes } from "./loot-api.js";
 import { conditions } from "./vitality.js";
+import { areaPreviewSchema, areaShapeSchema } from "./areas.js";
+import { legendaryCommand, legendaryView } from "./legendary.js";
+import { strategyCommand, strategyResponse } from "./strategy.js";
+import { summonCommands, summonsView } from "./summons.js";
+import { difficultyCommand, difficultySchema } from "./difficulty.js";
 
 const count = z.int().nonnegative();
 const version = count;
@@ -46,6 +51,10 @@ const rosterChange = {
   reason: z.string().trim().min(1).max(240),
 };
 const command = z.discriminatedUnion("op", [
+  ...summonCommands,
+  legendaryCommand,
+  strategyCommand,
+  difficultyCommand,
   z.strictObject({
     ...rosterChange, op: z.literal("reinforce"), faction: placement.shape.faction,
     initiative: z.int().min(-999).max(999), x: point.x.optional(), y: point.y.optional(),
@@ -135,6 +144,8 @@ const turn = z.strictObject({
         level: count,
         range: count,
         radius: count,
+        shape: areaShapeSchema.optional(),
+        area: areaPreviewSchema.optional(),
         rounds: count,
         target: z.enum(["enemy", "ally", "self", "any"]),
         description: z.string(),
@@ -157,6 +168,12 @@ const turn = z.strictObject({
 });
 const response = z.strictObject({
   version,
+  advanced: z.strictObject({
+    summons: summonsView.optional(),
+    legendary: legendaryView.optional(),
+    strategy: strategyResponse.optional(),
+    difficulty: difficultySchema.optional(),
+  }).optional(),
   rulings: z.array(rulingRecord).max(120).optional(),
   rulingPending: z.boolean().optional(),
   pendingTurn: z.enum(["next", "round"]).optional(),
@@ -246,7 +263,8 @@ export async function contract(): Promise<ModuleContract> {
     description:
       "仅进行中的本桌成员。沙盘坐标、场景和备选名单仅主持可见。启用沙盘后，开战不传坐标，所有棋子须在同一场景且公开。turn 仅供主持或当前玩家，距离单位英尺。strike/cast/talent/monster 必须带当前 actor、cardVersion、version，绑定沙盘还须传 boardVersion。monster 仅主持手动操作快速 NPC，传目标 target 和 turn.monsterActions 中的 ability 标识（multiattack 或 flame），伤害与防御由服务端计算。spell 是卡内从零起的索引，slot=0 自动。暂停时仍可叙事和退战，恢复时可指定手动模式。版本冲突须重新读取。" +
       "暂停期间仅主持可用 rule，传 target、rulingTarget.cardVersion、version、绑定时的 boardVersion、reason 和一项 change。生命与临时生命填最终值，解除状态用行号，先攻下轮重排，阵营只影响遭遇。rulings、rulingPending 和 rulingTarget 仅主持可见。" +
-      "暂停时主持可用 reinforce 增援或 withdraw 退场，传 target、roster 对应的 cardVersion、version、绑定时的 boardVersion 和 reason。增援另填 faction、initiative，无沙盘时必填 x、y；从 firstRound 开始行动。pendingTurn 表示退场后的接替者尚未开启回合，round 表示恢复时进入下一轮。",
+      "暂停时主持可用 reinforce 增援或 withdraw 退场，传 target、roster 对应的 cardVersion、version、绑定时的 boardVersion 和 reason。增援另填 faction、initiative，无沙盘时必填 x、y；从 firstRound 开始行动。pendingTurn 表示退场后的接替者尚未开启回合，round 表示恢复时进入下一轮。" +
+      "区域预览的 affected、friendly 是本次 turn.targets 的零基下标。advanced 仅主持可见；新指令均带 version 和响应中的 boardVersion。暂停时 summon、releaseSummon、strategy 管理召唤及战术；手动模式下 legendary 传来源和目标卡版本；战后 settleXp 须核对最新估算，只记本桌账本。",
   };
   return {
     routes: [

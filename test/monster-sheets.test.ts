@@ -111,6 +111,8 @@ for (const year of ["2014", "2024"]) {
         conditions: [{ kind: "prone", notes: "摔倒" }],
         monsterRecharge: [{ name: "雾灯", ready: false }],
         monsterMultiattack: true,
+        monsterLegendary: true,
+        monsterLair: true,
         monsterFlame: true,
         monsterFlameReady: false,
         monsterDefenses: [{ damageType: "fire", effect: "immune" }],
@@ -138,6 +140,8 @@ for (const year of ["2014", "2024"]) {
       assert.equal(values.monsterTemplateId, source.id);
       assert.equal(values.monsterActions, source.values.monsterActions);
       assert.equal(values.monsterMultiattack, true);
+      assert.equal(values.monsterLegendary, true);
+      assert.equal(values.monsterLair, true);
       assert.equal(values.monsterFlame, true);
       assert.equal(values.monsterFlameReady, true);
       const defenses = rows(values, "monsterDefenses");
@@ -164,6 +168,7 @@ for (const year of ["2014", "2024"]) {
     for (const key of [
       "monsterTemplateId", "monsterRecharge", "monsterActions", "monsterDefenses",
       "monsterMultiattack", "monsterFlame", "monsterFlameReady",
+      "monsterLegendary", "monsterLair",
     ]) {
       assert.ok(!Object.hasOwn(publicView.values, key));
       assert.ok(!publicView.editable.includes(key));
@@ -172,6 +177,7 @@ for (const year of ["2014", "2024"]) {
     for (const values of [
       { monsterRecharge: [] }, { monsterDefenses: [] }, { monsterMultiattack: false },
       { monsterFlame: false }, { monsterFlameReady: false },
+      { monsterLegendary: false }, { monsterLair: false },
     ]) {
       await assert.rejects(provider.update(player, a.id, { values }), { code: "SHEET_FIELD_FORBIDDEN" });
     }

@@ -40,6 +40,12 @@ import {
 } from "./combat-spells.js";
 import { tickTalents } from "./talents.js";
 import { rechargeMonster } from "./monster-actions.js";
+import { legendaryOptions, useLegendary } from "./legendary.js";
+import { clearStrategy, setStrategy, strategyView } from "./strategy.js";
+import {
+  pauseForSummons, releaseSummon, summon, summonView, withdrawSummons,
+} from "./summons.js";
+import { difficultyView, settleXp } from "./difficulty.js";
 
 type Change = { id: string; version: number; patch: Record<string, unknown> };
 // Some hosts expose board() without a per-player visibility query.
@@ -147,12 +153,14 @@ export async function encounters(ctx: ModuleContext) {
     user: AuthUser,
     host: boolean,
     b: Battle,
-    version?: number,
+    snapshot: Awaited<ReturnType<typeof readBoard>>,
   ) {
-    if (host || (!b.board && version === undefined))
+    if (host || (!b.board && !snapshot))
       return new Set(b.fighters.map((f) => f.id));
+    if (!snapshot) return new Set<string>();
     const seen = await tactical?.visibleTokens?.(id, user.id);
-    return new Set(seen && seen.version === version ? seen.ids : []);
+    const ids = new Set(seen?.version === snapshot.version ? seen.ids : []);
+    return new Set(snapshot.tokens.filter((t) => !t.hidden && ids.has(t.id)).map((t) => t.id));
   }
   function controls(
     table: GenericTable,
@@ -200,11 +208,14 @@ export async function encounters(ctx: ModuleContext) {
       table,
       host ? undefined : new Set(b.fighters.map((f) => f.id)),
     );
-    if (!state.pending?.length) refresh(b, cards);
+    if (!state.pending?.length) {
+      refresh(b, cards);
+      pauseForSummons(b);
+    }
     const snapshot = await readBoard(id);
     const board = battleBoard(snapshot, b);
     const bound = board.active || b.board;
-    const seen = await sight(id, user, host, b, snapshot?.version);
+    const seen = await sight(id, user, host, b, snapshot);
     const visible = (id: string) =>
       host || !bound || (board.token(id)?.hidden === false && seen.has(id));
     const fighters = b.fighters.filter((f) => visible(f.id));
@@ -216,6 +227,16 @@ export async function encounters(ctx: ModuleContext) {
     const issue =
       board.active && b.current ? board.issue(b.fighters) : undefined;
     const boardIssue = host ? issue : undefined;
+    if (b.current && board.active && !issue)
+      for (const f of b.fighters) Object.assign(f, board.position(f));
+    const advanced = host && !state.pending?.length ? {
+      difficulty: difficultyView(b, cards),
+      ...(b.current ? {
+        strategy: strategyView(b, cards),
+        summons: summonView(b, cards, new Set(table.npcs.map((s) => s.sheetId))),
+        ...(!issue ? { legendary: legendaryOptions(b, cards, seen) } : {}),
+      } : {}),
+    } : undefined;
     let turn;
     if (
       b.current &&
@@ -225,8 +246,6 @@ export async function encounters(ctx: ModuleContext) {
       controls(table, user, host, b.current) &&
       seen.has(b.current)
     ) {
-      if (board.active)
-        for (const f of b.fighters) Object.assign(f, board.position(f));
       const actor = b.fighters.find((f) => f.id === b.current)!;
       const readonly = (): never => {
         throw new Error("Read-only turn preview");
@@ -266,6 +285,7 @@ export async function encounters(ctx: ModuleContext) {
           ? { boardVersion: snapshot.version }
           : {}),
         ...(turn ? { turn } : {}),
+        ...(advanced ? { advanced } : {}),
         ...(boardIssue ? { boardIssue } : {}),
         round: b.round,
         current: !b.current || visible(b.current) ? b.current : "hidden",
@@ -386,6 +406,9 @@ export async function encounters(ctx: ModuleContext) {
       access: { host },
     } = await access(user, id);
     const action = "actor" in cmd ? cmd : undefined;
+    const advanced = cmd.op === "legendary" || cmd.op === "strategy" || cmd.op === "settleXp" ||
+      cmd.op === "summon" || cmd.op === "releaseSummon";
+    if (advanced && !host) throw forbidden();
     if ((cmd.op === "monster" || cmd.op === "rule") && !host) throw forbidden();
     if (
       action
@@ -424,6 +447,12 @@ export async function encounters(ctx: ModuleContext) {
     }
     let b = state.b;
     const wasRunning = !!b.current;
+    // An out-of-band sheet edit can invalidate the bond between two requests.
+    // Apply the same pause as GET before validating any operation on the roster.
+    if (b.summons?.length) {
+      refresh(b, cards);
+      pauseForSummons(b);
+    }
     if (cmd.op === "pause") {
       if (!wasRunning) fail("当前不在战斗中。");
       if (!!b.paused === cmd.paused)
@@ -431,11 +460,15 @@ export async function encounters(ctx: ModuleContext) {
       if (cmd.paused && cmd.mode) fail("请在恢复战斗时选择模式。");
       b.paused = cmd.paused;
     }
-    if (b.paused && (action || cmd.op === "next" || cmd.op === "mode"))
+    if (b.paused && (action || cmd.op === "next" || cmd.op === "mode" || cmd.op === "legendary"))
       fail("战斗已暂停，请先恢复。");
     refresh(b, cards);
+    if (pauseForSummons(b) && cmd.op === "pause" && !cmd.paused)
+      fail("请先解除或解散到期的召唤物。");
     const snapshot = await readBoard(id);
     const board = battleBoard(snapshot, b);
+    if (advanced && (cmd.boardVersion !== snapshot?.version || (board.active && !snapshot)))
+      throw conflict();
     if (b.current && board.active) b.board = true;
     if (
       action &&
@@ -455,6 +488,7 @@ export async function encounters(ctx: ModuleContext) {
     if (
       board.active &&
       (action ||
+        cmd.op === "legendary" ||
         cmd.op === "start" ||
         cmd.op === "mode" ||
         cmd.op === "next" ||
@@ -488,11 +522,16 @@ export async function encounters(ctx: ModuleContext) {
     }
     // A legacy record only has its last roster. Freeze that lower bound before
     // editing it, without crediting another start to anyone.
-    const legacyHistory = !state.history && (cmd.op === "reinforce" || cmd.op === "withdraw")
+    const legacyHistory = !state.history && (cmd.op === "reinforce" || cmd.op === "withdraw" ||
+      cmd.op === "summon" || cmd.op === "releaseSummon")
       ? history(table, state) : undefined;
     let drive = false;
     let ruling: RulingRecord | undefined;
-    if (cmd.op === "narrate") {
+    if (cmd.op === "settleXp") {
+      // GET also refreshes from live sheets. If that ended the encounter,
+      // commit the end and the reviewed award together in this version's CAS.
+      settleXp(b, cards, cmd, user.id);
+    } else if (cmd.op === "narrate") {
       const actor = host
         ? "主持"
         : (cards.get(
@@ -534,6 +573,7 @@ export async function encounters(ctx: ModuleContext) {
         roll("1d20", purpose),
       );
       b.board = board.active;
+      if (previous.xpLedger) b.xpLedger = previous.xpLedger;
       b.narration = previous.narration ?? [];
       // A new roster no longer tells us which previous combatants are hidden.
       b.publicFrom =
@@ -548,29 +588,50 @@ export async function encounters(ctx: ModuleContext) {
         });
       drive = true;
     } else if (!wasRunning) fail("当前不在战斗中。");
-    else if (cmd.op === "rule" || cmd.op === "reinforce" || cmd.op === "withdraw") {
+    else if (cmd.op === "strategy") {
+      if (!b.current || !b.paused) fail("请先暂停战斗，再调整策略。");
+      if (cards.get(cmd.target)?.version !== cmd.cardVersion) throw conflict();
+      setStrategy(b, cards, cmd);
+    } else if (cmd.op === "legendary") {
+      if (!b.current || cards.get(cmd.source)?.version !== cmd.sourceVersion ||
+          cards.get(cmd.target)?.version !== cmd.cardVersion) throw conflict();
+      useLegendary(turnFor(b, cmd.source), cmd);
+      refresh(b, cards);
+    } else if (cmd.op === "rule" || cmd.op === "reinforce" || cmd.op === "withdraw" ||
+               cmd.op === "summon" || cmd.op === "releaseSummon") {
       if (!b.paused) fail("请先暂停战斗，再进行主持裁定。");
       const card = cards.get(cmd.target);
       if (cmd.boardVersion !== snapshot?.version || (board.active && !snapshot) ||
           !card || card.version !== cmd.cardVersion) throw conflict();
       let summary: string;
-      if (cmd.op === "reinforce") {
+      if (cmd.op === "reinforce" || cmd.op === "summon") {
         if (board.active) {
           if (cmd.x !== undefined || cmd.y !== undefined) fail("增援坐标由沙盘确定。");
           const issue = board.issue([...b.fighters, { id: card.id }]);
           if (issue) fail(issue);
           for (const f of b.fighters) Object.assign(f, board.position(f));
         }
-        summary = reinforce(b, {
+        const fighter = {
           id: card.id, name: card.name, npc: table.npcs.some((s) => s.sheetId === card.id),
-          initiative: cmd.initiative, faction: cmd.faction, surprised: false,
+          initiative: cmd.initiative, faction: cmd.op === "summon" ? "" : cmd.faction, surprised: false,
           ...board.position({ id: card.id, x: cmd.x, y: cmd.y }), ...stats(card, b.edition),
-        });
+        };
+        if (cmd.op === "summon") {
+          if (!cards.has(cmd.summoner)) throw conflict();
+          summary = summon(b, fighter, cmd);
+        } else summary = reinforce(b, fighter);
         patch(card, { initiativeRoll: cmd.initiative });
       } else if (cmd.op === "withdraw") {
         summary = withdraw(turnFor(b, cmd.target));
+        summary += withdrawSummons(b, turnFor);
+      } else if (cmd.op === "releaseSummon") {
+        summary = releaseSummon(turnFor(b, cmd.target), cmd.dismiss);
       } else {
         summary = applyRuling(turnFor(b, cmd.target), cmd.change);
+      }
+      if (cmd.op === "withdraw" || (cmd.op === "releaseSummon" && cmd.dismiss)) {
+        for (const id of cards.keys())
+          if (!b.fighters.some((f) => f.id === id)) clearStrategy(b, id);
       }
       refresh(b, cards);
       ruling = {
@@ -579,7 +640,7 @@ export async function encounters(ctx: ModuleContext) {
         at: new Date().toISOString(), status: "applied",
       };
     } else if (action) {
-      const seen = await sight(id, user, host, b, snapshot?.version);
+      const seen = await sight(id, user, host, b, snapshot);
       if (!seen.has(action.actor)) throw forbidden();
       execute(turnFor(b, action.actor, seen), action);
       refresh(b, cards);
@@ -616,7 +677,7 @@ export async function encounters(ctx: ModuleContext) {
       }
     }
     function enterTurn(turn: Battle) {
-      if (!turn.current) return;
+      if (!turn.current || pauseForSummons(turn, true)) return;
       const f = turn.fighters.find((f) => f.id === turn.current)!;
       const active = turnFor(turn);
       tickSpells(active);
@@ -635,7 +696,7 @@ export async function encounters(ctx: ModuleContext) {
       );
     }
     if (drive && (cmd.op === "next" || cmd.op === "start")) enterTurn(b);
-    if (drive && cmd.op === "pause" && b.current) {
+    if (drive && cmd.op === "pause" && b.current && !b.paused) {
       const pending = resumeSuccessor(b);
       if (!takesTurn(turnFor(b).actor)) {
         // A provisional successor never entered a turn, so it gets no end save.
@@ -644,7 +705,8 @@ export async function encounters(ctx: ModuleContext) {
         enterTurn(b);
       } else if (pending) enterTurn(b);
     }
-    if (drive && b.mode === "npc" && b.current) {
+    pauseForSummons(b);
+    if (drive && b.mode === "npc" && b.current && !b.paused) {
       b = await driver.drain<Battle, boolean>(b, {
         running: (s) =>
           !!s.current &&
@@ -657,7 +719,7 @@ export async function encounters(ctx: ModuleContext) {
           act(s, cards, roll, patch);
           if (s.paused) return;
           refresh(s, cards);
-          if (s.current) {
+          if (s.current && !pauseForSummons(s)) {
             finishTurn(s);
             enterTurn(s);
           }
@@ -673,6 +735,7 @@ export async function encounters(ctx: ModuleContext) {
     }
     if (wasRunning && !b.current) {
       delete b.pendingTurn;
+      delete b.summons;
       const remaining = b.fighters.find((f) => cards.has(f.id));
       if (remaining && b.effects?.length) clearSpells(turnFor(b, remaining.id));
       b.log.push(`战斗结束 · ${b.reason}`);
@@ -692,12 +755,13 @@ export async function encounters(ctx: ModuleContext) {
       pending: [...changes.values()],
     };
     if (ruling && changes.size) next.pendingRuling = {
-      record: ruling, after: b, ...(cmd.op === "withdraw" ? { cleanup: true } : {}),
+      record: ruling, after: b,
+      ...(cmd.op === "withdraw" || (cmd.op === "releaseSummon" && cmd.dismiss) ? { cleanup: true } : {}),
     };
     // Rolls and patches are still only drafts. Reject a moved/disabled/new map
     // before the encounter CAS makes the result durable.
     if (
-      (drive || action || ruling || cmd.op === "position") &&
+      (drive || action || ruling || advanced || cmd.op === "position") &&
       (await readBoard(id))?.version !== snapshot?.version
     )
       throw conflict();

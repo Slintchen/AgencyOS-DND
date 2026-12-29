@@ -1,5 +1,6 @@
 import type { ModuleSheet } from "@agencyos/module-sdk";
 import { chooseTarget, type Battle, type Fighter } from "./battle.js";
+import { strategyTarget } from "./strategy.js";
 import { canStrike, strike, weapon } from "./strikes.js";
 import type { Turn } from "./turn.js";
 
@@ -77,9 +78,15 @@ export function act(
     return;
   }
   const reach = weapon(turn).range / 5;
-  const target = chooseTarget(b, actor, (n, gap) =>
-    b.board && gap > reach ? 0 : roll(`1d${n}`, "等距敌手抽签") - 1,
-  );
+  // The encounter driver only calls act in NPC mode. Direct simulations on
+  // manual battles retain their original nearest-target behavior.
+  const choose = (followUp = false) =>
+    b.mode === "npc"
+      ? strategyTarget(turn, followUp)
+      : chooseTarget(b, actor, (n, gap) =>
+          (b.board || followUp) && gap > reach ? 0 : roll(`1d${n}`, "等距敌手抽签") - 1,
+        );
+  const target = choose();
   if (!target) {
     note("没有可攻击的敌手。");
     return;
@@ -103,9 +110,7 @@ export function act(
   // Finish granted extra attacks, but do not grant another move or pause the
   // turn just because the first target fell and nobody else is in reach.
   while (patch && canStrike(turn)) {
-    const next = chooseTarget(b, actor, (n, gap) =>
-      gap > reach ? 0 : roll(`1d${n}`, "等距敌手抽签") - 1,
-    );
+    const next = choose(true);
     if (!next || distance(actor, next) > reach) break;
     strike(turn, next);
   }

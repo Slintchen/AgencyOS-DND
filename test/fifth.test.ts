@@ -116,6 +116,360 @@ async function expedition(
   return { req, create, account, host, player, other, playerSight, deploy };
 }
 
+for (const year of ["2014", "2024"]) {
+  test(`DND-16 · ${year} 同卡跨桌：增援、接替、再开战与冒险总览`, async (t) => {
+    let lost = "", unavailable = "";
+    const { req, create, host, player, other, deploy } = await expedition(t, (id) => {
+      if (id !== lost) return;
+      lost = "";
+      throw new Error("lost loot acknowledgement");
+    }, (id) => {
+      if (id !== unavailable) return false;
+      unavailable = "";
+      throw new Error("loot sheet unavailable before write");
+    });
+    const hero = await create(year, player, "巡林人", {
+      initiativeAdjustment: 50, armor: "none", shield: false, dex: 10,
+      inventory: [{ name: "手环", quantity: 1, lb: 0, attuned: false, equipped: true,
+        magicEffect: "defenseBracers", note: "" }],
+    });
+    const ally = await create(year, other, "向导");
+    const guard = await create(year, host, "哨兵", { monsterNpc: true, monsterCr: "1" });
+    const sheet = () => req("GET", `/sheets/${hero.id}`, player);
+    const open = async (title: string, mapped: boolean) => {
+      const table = await req("POST", "/tables", host, {
+        module: dnd5e.id, ruleSet: year, title,
+      }, 201);
+      const tp = `/tables/${table.id}`;
+      await req("POST", tp + "/join", player, { sheetId: hero.id });
+      await req("POST", tp + "/join", other, { sheetId: ally.id });
+      await req("POST", tp + "/sheets", host, { sheetId: guard.id });
+      if (mapped) await deploy(tp, [hero, guard, ally]);
+      await req("POST", tp + "/start", host, {});
+      const gear = (op: string) => req("POST", `/sheets/${hero.id}/actions/gearState`, player,
+        { tableId: table.id, item: hero.values.inventory[0].id, params: { op } }, 201);
+      return { tp, ep: `/dnd5e${tp}/encounter`, loot: `/dnd5e${tp}/loot`, gear };
+    };
+    const start = (mapped: boolean) => ({
+      op: "start", mode: "manual",
+      fighters: [hero, guard].map(({ id }, x) => ({
+        id, ...(mapped ? {} : { x, y: 0 }), faction: x ? "卫队" : "旅团", surprised: false,
+      })),
+    });
+    const { tp, ep, loot, gear } = await open("渡口", false);
+    let b = await req("POST", ep, host, { ...start(false), version: 0 });
+    const send = async (body: object) => {
+      b = await req("POST", ep, host, { version: b.version, ...body });
+    };
+    const seat = (id: string) => b.roster.find((s: { id: string }) => s.id === id);
+    assert.equal(b.current, hero.id);
+    await send({ op: "pause", paused: true });
+    const add = {
+      op: "reinforce", target: ally.id, version: b.version, cardVersion: seat(ally.id).cardVersion,
+      faction: "旅团", x: 2, y: 0, initiative: 99, reason: "水下暗道",
+    };
+    await send(add);
+    await req("POST", ep, host, add, 409);
+    await send({ op: "pause", paused: false });
+    await send({ op: "next" });
+    assert.equal(b.current, guard.id);
+    await send({ op: "next" });
+    assert.deepEqual([b.round, b.current], [2, ally.id]);
+    await send({ op: "pause", paused: true });
+    await send({ op: "withdraw", target: ally.id, cardVersion: seat(ally.id).cardVersion,
+      reason: "另寻渡船" });
+    b = await req("GET", ep, host);
+    assert.deepEqual([b.current, b.pendingTurn], [hero.id, "next"]);
+    assert.equal(b.turn, undefined);
+    await send({ op: "pause", paused: false });
+    assert.deepEqual([b.round, b.turn.actor], [2, hero.id]);
+    await send({ op: "exit" });
+
+    const difficulty = b.advanced.difficulty;
+    assert.deepEqual([difficulty.edition, difficulty.partySize, difficulty.canSettle], [year, 1, true]);
+    assert.deepEqual([difficulty.baseXp, difficulty.adjustedXp], [200, year === "2014" ? 300 : 200]);
+    const settle = {
+      op: "settleXp", version: b.version, estimateKey: difficulty.estimateKey,
+      outcome: "victory", totalXp: 200, note: "主持核对完毕", confirm: true,
+    };
+    await req("POST", ep, player, settle, 403);
+    await gear("attune");
+    const before = await sheet();
+    assert.equal(before.values.ac, hero.values.ac + 2);
+    assert.match(before.values.loadHint, /已同调 1\/3/);
+    assert.equal(before.values.inventory[0].attuned, true);
+    await req("POST", ep, host, settle, 409);
+    const updated = (await req("GET", ep, host)).advanced.difficulty;
+    assert.notEqual(updated.estimateKey, settle.estimateKey);
+    await send({ ...settle, estimateKey: updated.estimateKey });
+    await req("POST", ep, host, { ...settle, estimateKey: updated.estimateKey, version: b.version }, 409);
+    assert.equal(b.advanced.difficulty.settled, true);
+    assert.equal(b.advanced.difficulty.canSettle, false);
+    assert.equal(b.advanced.difficulty.ledger[0].perCharacter, 200);
+    assert.equal((await sheet()).version, before.version);
+    assert.equal((await req("GET", ep, player)).advanced, undefined);
+
+    // 在两场遭遇之间交换。只把一部分战利品写卡；剩余库存属于本桌。
+    const coin = { name: "渡资", qty: 1 };
+    const gems = { name: "月石", qty: 3 };
+    const keep = { name: gems.name, qty: 2 };
+    const items = (v: { players: { id: string; items?: object[] }[] }, id: string) =>
+      v.players.find((p) => p.id === id)?.items;
+    const take = (token: string, body: object, status = 200) => req("POST", loot, token, body, status);
+    await take(host, { version: 0, op: "drop", item: coin });
+    await take(player, { version: 1, op: "pickup", actor: hero.id, item: coin });
+    await take(host, { version: 2, op: "drop", item: gems });
+    await take(host, { version: 3, op: "assign", to: ally.id, item: gems });
+    const offer = await take(player, {
+      version: 4, op: "offer", actor: hero.id, to: ally.id, give: coin, want: gems,
+    });
+    const accept = { version: offer.version, op: "accept", actor: ally.id, id: offer.offers[0].id };
+    const traded = await take(other, accept);
+    await take(other, accept, 409);
+    assert.deepEqual(items(traded, ally.id), [coin]);
+    assert.equal(items(traded, hero.id), undefined);
+    const preview = await take(player, {
+      version: traded.version, op: "preview", actor: hero.id, items: [keep],
+    });
+    assert.deepEqual(items(preview, hero.id), [gems]);
+    assert.deepEqual(preview.preview.items, [keep]);
+    assert.equal(preview.preview.after, preview.preview.before + 1);
+    assert.equal(preview.preview.cardVersion, before.version);
+    assert.equal((await sheet()).version, before.version);
+    const confirm = {
+      op: "confirm", actor: hero.id, version: preview.version,
+      cardVersion: preview.preview.cardVersion, id: preview.preview.id,
+    };
+    await take(other, confirm, 403);
+    lost = hero.id;
+    await take(player, confirm, 500);
+    assert.equal(lost, "");
+    const recovered = await req("GET", loot, player);
+    assert.equal(recovered.settlement.id, confirm.id);
+    assert.equal(recovered.settlement.status, "applied");
+    assert.deepEqual(recovered.settlement.items, [keep]);
+    assert.deepEqual(items(recovered, hero.id), [{ name: gems.name, qty: 1 }]);
+    const replay = await take(player, confirm);
+    assert.deepEqual(replay.settlement, recovered.settlement);
+    assert.equal(replay.version, recovered.version);
+    const bag = await sheet();
+    assert.equal(bag.version, before.version + 1);
+    assert.equal(bag.values.inventory.length, before.values.inventory.length + 1);
+    const row = bag.values.inventory.at(-1);
+    assert.deepEqual(bag.values.inventory[0], before.values.inventory[0]);
+    assert.deepEqual([row.name, row.quantity, row.attuned, row.equipped, row.magicEffect],
+      [gems.name, 2, false, false, "none"]);
+    const peer = await req("GET", loot, other);
+    assert.equal(peer.settlement, undefined);
+    assert.equal(items(peer, hero.id), undefined);
+
+    // 另一位玩家在写卡前中断：GET 只能核实，不能代替本人续办。
+    const plan = await take(other, { version: peer.version, op: "preview", actor: ally.id, items: [coin] });
+    unavailable = ally.id;
+    await take(other, { version: plan.version, op: "confirm", actor: ally.id,
+      cardVersion: plan.preview.cardVersion, id: plan.preview.id }, 500);
+    assert.equal(unavailable, "");
+    const pending = await req("GET", loot, other);
+    assert.equal(pending.settlement.status, "pending");
+    assert.equal((await req("GET", `/sheets/${ally.id}`, other)).version, plan.preview.cardVersion);
+    const recover = { op: "recover", actor: ally.id, id: plan.preview.id, version: pending.version };
+    await take(player, recover, 403);
+    const done = await take(other, recover);
+    assert.equal(done.settlement.status, "applied");
+    assert.deepEqual(items(done, ally.id), []);
+    const again = await take(other, { ...recover, version: done.version });
+    assert.deepEqual(again.settlement, done.settlement);
+    assert.equal(again.version, done.version);
+    const purse = await req("GET", `/sheets/${ally.id}`, other);
+    assert.equal(purse.version, plan.preview.cardVersion + 1);
+    assert.equal(purse.values.inventory.length, 1);
+    assert.equal(purse.values.inventory[0].name, coin.name);
+
+    const restart = { ...start(false), version: b.version };
+    await send(restart);
+    await req("POST", ep, host, restart, 409);
+    b = await req("GET", ep, host);
+    assert.deepEqual([b.round, b.current, b.fighters.length], [1, hero.id, 2]);
+    assert.equal(seat(ally.id).id, ally.id);
+    assert.equal(b.advanced.difficulty.ledger.length, 1);
+    assert.equal(b.advanced.difficulty.ledger[0].totalXp, 200);
+    assert.deepEqual(items(await req("GET", loot, host), hero.id), [{ name: gems.name, qty: 1 }]);
+    assert.doesNotMatch(JSON.stringify(await req("GET", ep, player)), /水下暗道|另寻渡船|rulings|主持核对完毕/);
+    await send({ op: "exit" });
+    await req("POST", tp + "/end", host, {});
+    await req("GET", ep, host, undefined, 409);
+    await req("GET", loot, player, undefined, 409);
+
+    const second = await open("山口", true);
+    const empty = await req("GET", second.loot, player);
+    assert.deepEqual([empty.version, empty.pool, empty.offers, items(empty, hero.id)], [0, [], [], []]);
+    assert.equal(empty.settlement, undefined);
+    const arriving = await sheet();
+    await req("POST", second.loot, player, {
+      ...confirm, version: empty.version, cardVersion: arriving.version,
+    }, 409);
+    assert.equal((await sheet()).version, arriving.version);
+    assert.deepEqual(arriving.values.inventory, bag.values.inventory);
+    assert.equal(arriving.values.ac, hero.values.ac + 2);
+    await second.gear("unequip");
+    const unequipped = (await sheet()).values;
+    assert.equal(unequipped.ac, hero.values.ac);
+    assert.equal(unequipped.inventory[0].attuned, true);
+    assert.equal(unequipped.inventory[0].equipped, false);
+    assert.deepEqual(unequipped.inventory.at(-1), row);
+    const fresh = await req("GET", second.ep, host);
+    assert.deepEqual([fresh.version, fresh.round, fresh.fighters, fresh.log], [0, 0, [], []]);
+    assert.deepEqual(fresh.advanced.difficulty.ledger, []);
+    assert.equal(fresh.rulings, undefined);
+    const battle = await req("POST", second.ep, host, {
+      ...start(true), version: fresh.version, boardVersion: fresh.boardVersion,
+    });
+    assert.deepEqual([battle.board, battle.round, battle.current], [true, 1, hero.id]);
+    const overview = (token: string) => req("GET", "/dnd5e/overview", token);
+    const stats = await overview(player);
+    assert.deepEqual([stats.lives, stats.adventures, stats.completed, stats.active, stats.battles],
+      [1, 2, 1, 1, 3]);
+    assert.equal((await overview(host)).battles, 3);
+    assert.equal((await overview(other)).battles, 0);
+    await req("POST", second.ep, host, { op: "exit", version: battle.version });
+    await req("POST", second.tp + "/end", host, {});
+    assert.equal((await overview(player)).completed, 2);
+  });
+
+  test(`DND-16 · ${year} 法术与职业回合、传奇动作、召唤到期和 NPC 战术`, async (t) => {
+    const { req, create, host, player, other } = await expedition(t);
+    const priest = await create(year, player, "祭司", {
+      classId: "cleric", level: 5, wis: 16, hpAdjustment: 200, initiativeAdjustment: 50,
+    });
+    const monk = await create(year, other, "行僧", {
+      classId: "monk", level: 3, subclass: "慈悲之道", wis: 14, damage: 10, hpAdjustment: 80,
+    });
+    const boss = await create(year, host, "山王", {
+      monsterNpc: true, monsterLegendary: true, monsterLair: true, hpAdjustment: 100,
+      initiativeAdjustment: -40,
+    });
+    const pet = await create(year, host, "灵卫", { monsterNpc: true });
+    const table = await req("POST", "/tables", host, {
+      module: dnd5e.id, ruleSet: year, title: "山王的大厅",
+    }, 201);
+    const tp = `/tables/${table.id}`;
+    const ep = `/dnd5e${tp}/encounter`;
+    await req("POST", tp + "/join", player, { sheetId: priest.id });
+    await req("POST", tp + "/join", other, { sheetId: monk.id });
+    for (const npc of [boss, pet]) await req("POST", tp + "/sheets", host, { sheetId: npc.id });
+    await req("POST", tp + "/start", host, {});
+    for (const sample of ["shieldOfFaith", "fireball"])
+      await req("POST", `/sheets/${priest.id}/actions/addSpell`, player,
+        { tableId: table.id, params: { sample } }, 201);
+    const read = (token = host) => req("GET", ep, token);
+    const rolls = async () => (await req("GET", tp + "/rolls?limit=100", host)).items;
+    const values = async (id: string, token: string) => (await req("GET", `/sheets/${id}`, token)).values;
+    let b = await req("POST", ep, host, {
+      version: 0, op: "start", mode: "manual",
+      fighters: [priest, boss, monk].map(({ id }, x) => ({
+        id, x, y: 0, faction: id === boss.id ? "山王" : "旅团", surprised: false,
+      })),
+    });
+    const send = async (body: object, token = host) => {
+      b = await req("POST", ep, token, { version: b.version, ...body });
+    };
+    const next = async (id: string) => {
+      await send({ op: "next" });
+      assert.equal(b.current, id);
+    };
+    const bolt = () => b.advanced.legendary.find((a: { ability: string }) => a.ability === "bolt");
+    const lightning = () => ({
+      op: "legendary", ability: "bolt", version: b.version, source: boss.id,
+      sourceVersion: bolt().sourceVersion, target: priest.id,
+      cardVersion: bolt().targets.find((p: { id: string }) => p.id === priest.id).cardVersion,
+    });
+    assert.deepEqual([b.current, bolt().remaining, bolt().available], [priest.id, 2, true]);
+    const command = lightning();
+    const original = await rolls();
+    await req("POST", ep, player, command, 403);
+    await req("POST", ep, host, { ...command, sourceVersion: command.sourceVersion + 1 }, 409);
+    await req("POST", ep, host, { ...command, cardVersion: command.cardVersion + 1 }, 409);
+    assert.deepEqual(await rolls(), original);
+    await send(command);
+    assert.deepEqual([b.current, bolt().remaining, bolt().available], [priest.id, 1, false]);
+    await req("POST", ep, host, lightning(), 409);
+    assert.equal((await rolls()).length, original.length + 2);
+
+    const own = await read(player);
+    assert.equal(own.advanced, undefined);
+    assert.equal((await read(other)).turn, undefined);
+    const [shield, fire] = own.turn.spells;
+    assert.deepEqual([shield.name, shield.timing, shield.target], ["虔诚护盾", "bonus", "ally"]);
+    assert.match(shield.description, /AC \+2/);
+    assert.deepEqual([fire.shape, fire.area.damaging], ["radius", true]);
+    const area = fire.area.previews.find((p: { target: string }) => p.target === boss.id);
+    const targetIds = (indices: number[]) => indices.map((i) => own.turn.targets[i].id).sort();
+    assert.deepEqual(targetIds(area.affected), [priest.id, boss.id, monk.id].sort());
+    assert.deepEqual(targetIds(area.friendly), [priest.id, monk.id].sort());
+    const cast = { op: "cast", actor: priest.id, cardVersion: own.turn.cardVersion,
+      version: own.version, target: priest.id, spell: shield.index, slot: 1 };
+    await send(cast, player);
+    await req("POST", ep, player, cast, 409);
+    assert.match(b.turn.effects.join(" "), /虔诚护盾/);
+    const casting = await values(priest.id, player);
+    assert.deepEqual([casting.slotUsed1, casting.concentration, casting.spentBonus], [1, "虔诚护盾", true]);
+    await next(monk.id);
+    const turn = (await read(other)).turn;
+    const heal = turn.talents.find((a: { name: string }) => a.name === "医治之手 → 行僧");
+    assert.equal(heal.available, true);
+    await send({ op: "talent", actor: monk.id, cardVersion: turn.cardVersion, talent: heal.id }, other);
+    const healed = await values(monk.id, other);
+    assert.deepEqual([healed.spentAction, healed.classSpent], [true, 1]);
+    assert.ok(healed.damage >= (year === "2014" ? 4 : 2) && healed.damage <= 7);
+    await next(boss.id);
+    await send({ op: "pause", paused: true });
+    const petVersion = () => b.roster.find((r: { id: string }) => r.id === pet.id).cardVersion;
+    assert.ok(b.advanced.summons.candidates.includes(pet.id));
+    const summon = {
+      version: b.version, op: "summon", target: pet.id, cardVersion: petVersion(),
+      summoner: priest.id, rounds: 1, initiative: 99, x: 3, y: 0, reason: "灵卫密约",
+    };
+    await req("POST", ep, player, summon, 403);
+    await send(summon);
+    b = await read();
+    assert.deepEqual(b.advanced.summons.active, [
+      { target: pet.id, summoner: priest.id, firstRound: 2, lastRound: 2 },
+    ]);
+    await send({ op: "pause", paused: false });
+    await next(pet.id);
+    assert.deepEqual([b.round, bolt().remaining], [2, 2]);
+    await next(priest.id);
+    await next(monk.id);
+    await next(boss.id);
+    await next(pet.id);
+    assert.deepEqual([b.round, b.paused, b.turn], [3, true, undefined]);
+    assert.ok(b.advanced.summons.active[0].expired);
+    await req("POST", ep, host, { version: b.version, op: "pause", paused: false }, 409);
+    await send({ op: "releaseSummon", target: pet.id, cardVersion: petVersion(),
+      reason: "约期已满", dismiss: true });
+    assert.deepEqual(b.advanced.summons.active, []);
+    assert.equal(b.current, priest.id);
+    const tactic = () => b.advanced.strategy.npcs.find((n: { id: string }) => n.id === boss.id);
+    assert.equal(tactic().strategy, "nearest");
+    const strategy = { op: "strategy", version: b.version, target: boss.id,
+      cardVersion: tactic().cardVersion, strategy: "weakest" };
+    await req("POST", ep, other, strategy, 403);
+    await send(strategy);
+    assert.deepEqual([tactic().strategy, tactic().cardVersion], ["weakest", strategy.cardVersion]);
+    await send({ op: "pause", paused: false, mode: "npc" });
+    await next(monk.id);
+    await next(priest.id);
+    b = await read();
+    assert.match(tactic().decision, /行僧/);
+    const publicView = await read(player);
+    assert.equal(publicView.advanced, undefined);
+    assert.doesNotMatch(JSON.stringify(publicView), /追击弱敌|灵卫密约|约期已满/);
+    await send({ op: "exit" });
+    assert.equal((await values(priest.id, player)).concentration, "");
+    await req("POST", tp + "/end", host, {});
+  });
+}
+
 test("DND-06 · 双版增援与退场：重试、跨轮、专注冲突和名单隔离", async (t) => {
   let interrupt = "", competing = "";
   const { req, create, host, player, other, deploy } = await expedition(t, (id) => {

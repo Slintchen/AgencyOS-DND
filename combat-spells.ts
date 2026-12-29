@@ -1,4 +1,5 @@
 import type { Fighter } from "./battle.js";
+import { areaPreview, areaShape, areaTargets, type AreaPreview, type AreaShape } from "./areas.js";
 import { saveBonus } from "./checks.js";
 import { classLevel, resources, spendClass } from "./classes.js";
 import {
@@ -13,8 +14,15 @@ import {
 } from "./core.js";
 import type { DamageType } from "./damage.js";
 import { abilityOf, bonuses, combatCost, examples, spellDice } from "./magic.js";
+import {
+  areaSides,
+  falseLifeGrowth,
+  matchesProfile,
+  spellName,
+  spellProfiles,
+} from "./spell-profiles.js";
 import { dealHit } from "./strikes.js";
-import { saveBonuses, spellBonuses } from "./talents.js";
+import { saveBonuses, spellBonuses, vowAdvantage } from "./talents.js";
 import type { Turn } from "./turn.js";
 import { health } from "./vitality.js";
 
@@ -24,6 +32,8 @@ export type SpellOption = {
   level: number;
   range: number;
   radius: number;
+  shape?: AreaShape;
+  area?: AreaPreview;
   rounds: number;
   target: "enemy" | "ally" | "self" | "any";
   timing: "action" | "bonus" | "reaction";
@@ -34,7 +44,7 @@ export type SpellEffect = {
   caster: string;
   target: string;
   name: string;
-  kind: "bless" | "mark" | "shield" | "hold" | "guide" | "custom";
+  kind: "bless" | "mark" | "shield" | "hold" | "guide" | "bane" | "faith" | "beacon" | "custom";
   concentration: boolean;
   expires: number;
   dc: number;
@@ -46,14 +56,15 @@ const timings = {
   reaction: ["spentReaction", "反应（触发时机请主持核对）"],
 } as const;
 const distance = (a: Fighter, b: Fighter) => 5 * Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-const normalized = (s: string) => s.toLowerCase().replace(/[\s'’]/g, "");
 
 // Match an old example or a sparse character-tool import by exact name AND base
 // rank. Never read rules from arbitrary free text, or overwrite custom dice.
 function templateBook(edition: Edition) {
-  const byName = new Map<string, { id: string; data: Values }>();
+  const byName = new Map<string, { id: string; data: Values; expanded: boolean }>();
+  const expanded = spellProfiles(edition);
   for (const [id, data] of Object.entries(examples(edition))) {
-    for (const name of [data.name, id]) byName.set(normalized(name), { id, data });
+    for (const name of [data.name, id])
+      byName.set(spellName(name), { id, data, expanded: Object.hasOwn(expanded, id) });
   }
   return byName;
 }
@@ -64,6 +75,9 @@ const spellDamage: Partial<Record<string, DamageType>> = {
   sacredFlame: "radiant",
   guidingBolt: "radiant",
   eldritchBlast: "force",
+  burningHands: "fire",
+  lightningBolt: "lightning",
+  shatter: "thunder",
 };
 const kinds: Record<string, SpellEffect["kind"]> = {
   huntersMark: "mark",
@@ -71,16 +85,16 @@ const kinds: Record<string, SpellEffect["kind"]> = {
   holdPerson: "hold",
   shield: "shield",
   guidingBolt: "guide",
+  bane: "bane",
+  shieldOfFaith: "faith",
+  beaconOfHope: "beacon",
+  holdMonster: "hold",
 };
 
 function profile(t: Turn, row: Values, index: number) {
   const name = String(row.name ?? "").trim();
   const level = Number(row.level);
-  const candidate = templates[t.b.edition].get(normalized(name));
-  const match = candidate && Number(candidate.data.level ?? 0) === level ? candidate : undefined;
-  const data = match?.data;
-  const id = match?.id ?? "";
-  const kind = kinds[id] ?? "custom";
+  const candidate = templates[t.b.edition].get(spellName(name));
   // The SDK pads sparse imports with a blank damage profile. Fill it only
   // when there's no custom effect, roll or modifier to preserve.
   const blank =
@@ -89,6 +103,17 @@ function profile(t: Turn, row: Values, index: number) {
     !row.flat &&
     !row.addMod &&
     (!row.effect || row.effect === "damage");
+  const match =
+    candidate &&
+    Number(candidate.data.level ?? 0) === level &&
+    (!candidate.expanded ||
+      (blank && (!row.target || row.target === "none")) ||
+      matchesProfile(row, candidate.data))
+      ? candidate
+      : undefined;
+  const data = match?.data;
+  const id = match?.id ?? "";
+  const kind = kinds[id] ?? "custom";
   const spell: Values = data && blank ? { ...row, ...data, name } : row;
   const parameter = (key: string, fallback: number) =>
     Number(row[key]) >= 0 ? Number(row[key]) : Number(data?.[key] ?? fallback);
@@ -98,10 +123,13 @@ function profile(t: Turn, row: Values, index: number) {
   const radius = parameter("radius", 0);
   const rounds = parameter("rounds", spell.concentration ? 10 : 0);
   const timing = choose("timing", "action") as SpellOption["timing"];
-  const target = choose(
+  const side = choose(
     "side",
     spell.effect === "heal" ? "ally" : spell.effect === "other" ? "any" : "enemy",
-  ) as SpellOption["target"];
+  );
+  const area = areaSides.find((a) => a.value === side);
+  const target = (area?.side ?? side) as SpellOption["target"];
+  const shape = radius ? areaShape(area?.shape) : undefined;
   const half = spell.effect === "half" || (id === "fireball" && spell.effect === "damage");
   const save = abilities.find((a) => a === spell.target);
   const details: string[] = [timings[timing][1]];
@@ -111,15 +139,20 @@ function profile(t: Turn, row: Values, index: number) {
   if (spell.effect !== "other") details.push(spell.effect === "heal" ? "治疗" : "伤害");
   if (radius)
     details.push(
-      target === "any" ? "范围内可见参战者不分敌我，可能伤及自己" : "仅影响可见且阵营符合的参战者",
+      target !== "any"
+        ? "仅影响可见且阵营符合的参战者"
+        : shape === "cone" || shape === "line"
+          ? "从自身朝目标，不含自己，可能波及可见友方"
+          : "范围内可见参战者不分敌我，可能伤及自己",
     );
+  if (match?.expanded) details.push(String(match.data.notes));
   if (id === "bless") details.push("首选及射程内最近友方，共 3 人，升环每环 +1；攻击、豁免 +1d4");
   if (id === "holdPerson") details.push("主持核对人形；单体麻痹，目标回合结束重作豁免");
   if (id === "eldritchBlast") details.push("所有光束分别攻击所选目标");
   if (id === "shield") details.push("AC +5");
   if (id === "guidingBolt") details.push("下次受攻击时攻击者有优势");
   if (id === "huntersMark") details.push("命中追加伤害；2024 主职游侠自动优先使用免位次数");
-  if (kind === "custom" && (spell.effect === "other" || rounds))
+  if (kind === "custom" && id !== "falseLife" && (spell.effect === "other" || rounds))
     details.push("其他持续效果由主持裁定");
   const option: SpellOption = {
     index,
@@ -127,6 +160,7 @@ function profile(t: Turn, row: Values, index: number) {
     level,
     range,
     radius,
+    ...(shape && { shape }),
     rounds,
     timing,
     target,
@@ -136,9 +170,13 @@ function profile(t: Turn, row: Values, index: number) {
 }
 
 export function spellOptions(t: Turn): SpellOption[] {
-  return rows(t.card.values, "spells").flatMap((row, index) =>
-    row.prepared && String(row.name ?? "").trim() ? [profile(t, row, index).option] : [],
-  );
+  return rows(t.card.values, "spells").flatMap((row, index) => {
+    if (!row.prepared || !String(row.name ?? "").trim()) return [];
+    const { option, spell } = profile(t, row, index);
+    if (option.radius)
+      option.area = areaPreview(t, option, spell.effect !== "heal" && spell.effect !== "other");
+    return [option];
+  });
 }
 
 function active(t: Turn, effect: SpellEffect) {
@@ -166,9 +204,16 @@ function has(t: Turn, target: Fighter, kind: SpellEffect["kind"], caster?: Fight
 export const held = (t: Turn, target: Fighter) => has(t, target, "hold");
 export const marked = (t: Turn, attacker: Fighter, target: Fighter) =>
   has(t, target, "mark", attacker);
-export const spellAC = (t: Turn, target: Fighter) => (has(t, target, "shield") ? 5 : 0);
-export const spellAttackBonus = (t: Turn, attacker: Fighter) =>
-  has(t, attacker, "bless") ? t.roll("1d4", `${attacker.name} · 祝福术攻击`) : 0;
+export const spellAC = (t: Turn, target: Fighter) =>
+  (has(t, target, "shield") ? 5 : 0) + (has(t, target, "faith") ? 2 : 0);
+
+function spellModifier(t: Turn, who: Fighter, reason: "攻击" | "豁免") {
+  const bless = has(t, who, "bless") ? t.roll("1d4", `${who.name} · 祝福术${reason}`) : 0;
+  const bane = has(t, who, "bane") ? t.roll("1d4", `${who.name} · 灾祸术${reason}`) : 0;
+  return bless - bane;
+}
+
+export const spellAttackBonus = (t: Turn, attacker: Fighter) => spellModifier(t, attacker, "攻击");
 
 export function guided(t: Turn, target: Fighter) {
   if (!has(t, target, "guide")) return false;
@@ -263,13 +308,13 @@ export function savingThrow(t: Turn, target: Fighter, a: Ability, dc: number, re
   const face = d20(
     t,
     purpose,
-    talent.advantage,
+    talent.advantage || (a === "wis" && has(t, target, "beacon")),
     (t.b.edition === "2014" && Number(v.exhaustion) >= 3) ||
       (a === "dex" && rows(v, "conditions").some((r) => r.kind === "restrained")),
   );
-  const bless = has(t, target, "bless") ? t.roll("1d4", `${target.name} · 祝福术豁免`) : 0;
+  const modifier = spellModifier(t, target, "豁免");
   const total =
-    face + saveBonus(v, a, t.b.edition) + talent.bonus + bless - penalty(v, t.b.edition);
+    face + saveBonus(v, a, t.b.edition) + talent.bonus + modifier - penalty(v, t.b.edition);
   const success = total >= dc;
   t.b.log.push(`${purpose} ${total} 对 DC ${dc}，${success ? "成功" : "失败"}。`);
   return { success, evasion: a === "dex" && talent.evasion };
@@ -306,21 +351,20 @@ function eligible(actor: Fighter, f: Fighter, side: SpellOption["target"]) {
 
 function targets(t: Turn, center: Fighter, p: ReturnType<typeof profile>, rank: number) {
   const { option: o, id } = p;
+  if (o.radius) return areaTargets(t, center, o);
   const valid = (f: Fighter) =>
     !f.dead && t.visible.has(f.id) && t.cards.has(f.id) && eligible(t.actor, f, o.target);
   if (!t.b.fighters.includes(center) || !valid(center)) fail("请选择可见且阵营符合的存活目标。");
   if (distance(t.actor, center) > o.range) fail(`目标超出 ${o.range} 尺施法距离。`);
-  const others = t.b.fighters.filter((f) => f.id !== center.id && valid(f));
-  if (id === "bless" && !o.radius) {
-    return [
-      center,
-      ...others
-        .filter((f) => distance(t.actor, f) <= o.range)
-        .sort((a, b) => distance(t.actor, a) - distance(t.actor, b))
-        .slice(0, rank + 1),
-    ];
-  }
-  return o.radius ? [center, ...others.filter((f) => distance(center, f) <= o.radius)] : [center];
+  const extra = id === "bless" || id === "bane" ? rank + 1 : id === "massHealingWord" ? 5 : 0;
+  if (!extra) return [center];
+  return [
+    center,
+    ...t.b.fighters
+      .filter((f) => f.id !== center.id && valid(f) && distance(t.actor, f) <= o.range)
+      .sort((a, b) => distance(t.actor, a) - distance(t.actor, b))
+      .slice(0, extra),
+  ];
 }
 
 function profileForCast(t: Turn, index: number) {
@@ -484,9 +528,13 @@ export function cast(t: Turn, target: Fighter, index: number, slot: number): voi
 
   let shared: number | undefined;
   let extra = talent.damage;
-  const rollEffect = (critical: boolean) => {
+  const rollEffect = (critical: boolean, maximize = false) => {
     const { count, bonus, expression, effect } = spellDice(v, spell, ability, rank, critical);
-    const rolled = count ? t.roll(expression, `${actor.name} · ${o.name} · ${effect}`) : 0;
+    const rolled = !count
+      ? 0
+      : maximize
+        ? count * Number(spell.sides)
+        : t.roll(expression, `${actor.name} · ${o.name} · ${effect}`);
     const amount =
       rolled + bonus + (effect === "治疗" ? talent.healing : effect === "伤害" ? extra : 0);
     extra = 0;
@@ -498,7 +546,13 @@ export function cast(t: Turn, target: Fighter, index: number, slot: number): voi
       const mark = b.edition === "2024" && marked(t, actor, f);
       const ranger = mark ? classLevel(v, "ranger") : 0;
       if (spell.target === "attack") {
-        const hit = attack(t, f, spellAttack, talent.advantage || ranger >= 17, o.range > 5);
+        const hit = attack(
+          t,
+          f,
+          spellAttack,
+          talent.advantage || ranger >= 17 || vowAdvantage(t, f),
+          o.range > 5,
+        );
         if (!hit.success) continue;
         critical = hit.critical;
       }
@@ -506,10 +560,22 @@ export function cast(t: Turn, target: Fighter, index: number, slot: number): voi
       const saved = !!result?.success;
       const evaded = !!result?.evasion && half;
       if (saved && (!half || evaded)) continue;
+      // A maximized recipient must not change the shared roll for everyone else.
+      const maximize = spell.effect === "heal" && has(t, f, "beacon");
       let amount =
-        spell.target === "attack" ? rollEffect(critical) : (shared ??= rollEffect(false));
+        maximize || spell.target === "attack"
+          ? rollEffect(critical, maximize)
+          : (shared ??= rollEffect(false));
       if (saved || evaded) amount = Math.floor(amount / 2);
-      if (spell.effect === "heal") heal(t, f, amount);
+      if (id === "falseLife") {
+        const recipient = t.cards.get(f.id)!;
+        const tempHp = Math.max(
+          Number(recipient.values.tempHp ?? 0),
+          amount + falseLifeGrowth(spell, b.edition, rank),
+        );
+        t.patch(recipient, { tempHp });
+        b.log.push(`${f.name} 临时生命现为 ${tempHp} 点，不与原值叠加。`);
+      } else if (spell.effect === "heal") heal(t, f, amount);
       else if (spell.effect !== "other") {
         const force =
           mark && spell.target === "attack"

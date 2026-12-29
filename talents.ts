@@ -1,5 +1,6 @@
 import type { ModuleSheet } from "@agencyos/module-sdk";
 import type { Fighter } from "./battle.js";
+import { classActions, vowTarget, type ClassFlags, type Cost } from "./class-actions.js";
 import { classLevel, martialDie, resources, spendClass } from "./classes.js";
 import { held } from "./combat-spells.js";
 import { fail, mod, rows, type Edition, type Values } from "./core.js";
@@ -11,9 +12,7 @@ export type TalentOption = { id: string; name: string; description: string; avai
 
 // Encounter-only effects are separate from permanent sheet counters. A new battle
 // drops the former, while leaving all expended resources for the next rest.
-type Flags = {
-  extra?: number;
-  attacked?: boolean;
+type Flags = ClassFlags & {
   surge?: boolean;
   reckless?: boolean;
   dodge?: boolean;
@@ -23,7 +22,6 @@ type Flags = {
   slayer?: boolean;
   harvest?: boolean;
   rage?: number;
-  innate?: number;
   sacred?: number;
   veil?: boolean;
   inspiration?: number;
@@ -57,7 +55,10 @@ const schools = {
   moon: ["druid", "月亮结社", "月亮", "月亮之环", "moon", "circle of the moon"],
   valor: ["bard", "勇气学院", "勇武学院", "valor", "college of valor"],
   swords: ["bard", "剑刃学院", "剑舞学院", "swords", "college of swords"],
+  glamour: ["bard", "魅惑学院", "魅力学院", "迷魅学院", "glamour", "college of glamour"],
+  mercy: ["monk", "慈悲之道", "慈悯之道", "慈悲武者", "mercy", "way of mercy", "warrior of mercy"],
   devotion: ["paladin", "奉献之誓", "奉献誓言", "奉献", "devotion", "oath of devotion"],
+  vengeance: ["paladin", "复仇之誓", "复仇誓言", "复仇", "vengeance", "oath of vengeance"],
   hunter: ["ranger", "猎人", "hunter"],
   assassin: ["rogue", "刺客", "assassin"],
   fiend: ["warlock", "邪魔", "邪魔宗主", "邪魔契约", "fiend", "the fiend", "fiend patron"],
@@ -70,11 +71,8 @@ function subclass(v: Values, key: keyof typeof schools, edition: Edition) {
   const [job, ...names] = schools[key];
   if (
     v.classId !== job ||
-    !names.includes(
-      String(v.subclass ?? "")
-        .trim()
-        .toLowerCase(),
-    )
+    typeof v.subclass !== "string" ||
+    !names.includes(v.subclass.trim().toLowerCase())
   )
     return 0;
   const min =
@@ -114,16 +112,36 @@ function attacks(v: Values, edition: Edition) {
   return 1;
 }
 function remaining(t: Turn) {
-  return Math.min(state(t).extra ?? 0, attacks(t.card.values, t.b.edition) - 1);
+  const s = state(t);
+  // A 2024 vow already paid for the Attack action, but not its first strike.
+  const opening =
+    s.opening && t.b.edition === "2024" && subclass(t.card.values, "vengeance", t.b.edition);
+  return Math.min(s.extra ?? 0, attacks(t.card.values, t.b.edition) - (opening ? 0 : 1));
+}
+function unarmedLeft(t: Turn) {
+  const v = t.card.values;
+  return v.classId === "monk" && v.mainWeapon === "unarmed" && v.spentBonus
+    ? (state(t).unarmed ?? 0)
+    : 0;
 }
 export function canAttack(t: Turn): boolean {
-  return !t.card.values.spentAction || remaining(t) > 0;
+  return !t.card.values.spentAction || remaining(t) > 0 || unarmedLeft(t) > 0;
 }
 export function takeAttack(t: Turn): void {
   if (!canAttack(t)) fail("本回合的攻击次数已用尽。");
+  const bonus = unarmedLeft(t);
+  if (bonus) {
+    set(t, { attacked: true, unarmed: bonus - 1 });
+    return;
+  }
   const extra = remaining(t);
   if (!extra) t.patch(t.card, { spentAction: true });
-  set(t, { attacked: true, extra: (extra || attacks(t.card.values, t.b.edition)) - 1 });
+  set(t, {
+    attacked: true,
+    opening: false,
+    unarmedAction: state(t).unarmedAction || t.card.values.mainWeapon === "unarmed",
+    extra: (extra || attacks(t.card.values, t.b.edition)) - 1,
+  });
 }
 
 function heal(t: Turn, sheet: ModuleSheet, amount: number) {
@@ -145,9 +163,9 @@ function heal(t: Turn, sheet: ModuleSheet, amount: number) {
   }
   return gain;
 }
-function temporary(t: Turn, amount: number) {
-  const tempHp = Math.max(amount, Number(t.card.values.tempHp ?? 0));
-  t.patch(t.card, { tempHp });
+function temporary(t: Turn, amount: number, sheet = t.card) {
+  const tempHp = Math.max(amount, Number(sheet.values.tempHp ?? 0));
+  t.patch(sheet, { tempHp });
   return `临时生命 ${tempHp}（不叠加）`;
 }
 function raging(t: Turn, f: Fighter) {
@@ -177,6 +195,13 @@ export function tickTalents(t: Turn): void {
     next.inspiration = s.inspiration;
     next.inspiredUntil = s.inspiredUntil;
   }
+  if (
+    s.vow &&
+    s.vow.turns > 1 &&
+    vowTarget(t, s.vow) &&
+    subclass(card.values, "vengeance", b.edition)
+  )
+    next.vow = { ...s.vow, turns: s.vow.turns - 1 };
   if (b.talents) b.talents[actor.id] = next;
   // Survivor uses the live sheet rather than a possibly stale computed hpMax.
   if (active(actor) && subclass(card.values, "champion", b.edition) >= 18) {
@@ -186,6 +211,21 @@ export function tickTalents(t: Turn): void {
       if (gain) b.log.push(`${actor.name} · 不屈求生，恢复 ${gain} 点生命。`);
     }
   }
+}
+
+export function vowAdvantage(t: Turn, target: Fighter): boolean {
+  const vow = state(t).vow;
+  return !!(
+    vow &&
+    vow.target === target.id &&
+    vow.turns > 0 &&
+    vow.entry === (target.firstRound ?? 1) &&
+    t.visible.has(target.id) &&
+    !target.dead &&
+    target.hp > 0 &&
+    target.faction !== t.actor.faction &&
+    subclass(t.card.values, "vengeance", t.b.edition)
+  );
 }
 
 type Weapon = {
@@ -214,6 +254,7 @@ export function weaponBonuses(t: Turn, target: Fighter, weapon: Weapon) {
   const advantage = !!(
     s.aim ||
     s.veil ||
+    vowAdvantage(t, target) ||
     defender.reckless ||
     (strong && s.reckless) ||
     (assassin && first)
@@ -303,6 +344,9 @@ function hasFeature(v: Values, ...names: string[]) {
 
 export function onDefeat(t: Turn, target: Fighter, rank = 0): void {
   const { card, actor, b } = t;
+  if (b.edition === "2014") {
+    for (const s of Object.values(b.talents ?? {})) if (s.vow?.target === target.id) delete s.vow;
+  }
   if (actor.faction === target.faction || !active(actor)) return;
   const level = subclass(card.values, "fiend", b.edition);
   if (level)
@@ -400,7 +444,6 @@ export function spellBonuses(
   return { blocked, dc: Number(innate), advantage: innate, healing, damage };
 }
 
-type Cost = "spentAction" | "spentBonus" | "spentReaction" | "free";
 const costs = {
   spentAction: "动作",
   spentBonus: "附赠动作",
@@ -434,7 +477,12 @@ function moves(t: Turn): Move[] {
     );
     if (slot && !pool) return;
     const left = pool ? pool.max - pool.spent : 0;
-    const ready = !pool || (Number.isSafeInteger(left) && left >= amount && pool.spent >= 0);
+    const ready =
+      !pool ||
+      (Number.isSafeInteger(v[pool.key] ?? 0) &&
+        Number.isSafeInteger(left) &&
+        left >= amount &&
+        pool.spent >= 0);
     const available = enabled && ready && (cost === "free" || !v[cost]);
     const resource = pool ? ` · ${pool.name} ${Math.max(0, left)}/${pool.max}，耗 ${amount}` : "";
     result.push({
@@ -781,6 +829,18 @@ function moves(t: Turn): Move[] {
       break;
     }
   }
+  classActions(t, {
+    add,
+    allies,
+    heal,
+    temporary,
+    roll,
+    flags: s,
+    set: (patch) => set(t, patch),
+    school: (key) => subclass(v, key, b.edition),
+    attackCount: attacks(v, b.edition),
+    inspirationDie: inspirationDie(level),
+  });
   // Manual rows cover secondary class resources, feats and table-specific rules.
   // Do not echo the private effect text into the public battle log.
   const features = rows(v, "features");
@@ -830,7 +890,12 @@ export function passives(t: Turn): string[] {
   const s = state(t);
   const list: string[] = [];
   const n = attacks(v, b.edition);
-  if (n > 1) list.push(`每个攻击动作 ${n} 击 · 当前剩余 ${v.spentAction ? remaining(t) : n} 击`);
+  if (n > 1 || s.opening)
+    list.push(`每个攻击动作 ${n} 击 · 当前剩余 ${v.spentAction ? remaining(t) : n} 击`);
+  if (unarmedLeft(t)) list.push(`附赠徒手打击 · 剩余 ${unarmedLeft(t)} 击，优先结算`);
+  const foe = vowTarget(t, s.vow);
+  if (s.vow && foe && vowAdvantage(t, foe))
+    list.push(`仇敌誓言 · 对 ${foe.name} 的主手攻击和法术攻击有优势，余 ${s.vow.turns} 轮`);
   const champion = subclass(v, "champion", b.edition);
   if (champion)
     list.push(
